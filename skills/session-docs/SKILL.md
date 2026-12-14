@@ -16,8 +16,8 @@ standard library (3.9+).
 uv run --no-project <skill-dir>/scripts/session_docs.py [--dir DIR] [--no-refresh] <command> ...
 ```
 
-If `uv run` is blocked by the sandbox (uv cache lock), run the same script with `python3` instead. No packages are
-needed. `--dir` and `--no-refresh` go **before** the command. Pass `--dir` to override
+In a sandbox, set `UV_CACHE_DIR="$TMPDIR/uv-cache"` on the first call. If `uv run` still fails, report the specific
+error and stop; do not fall back to `python3`. No packages are needed. `--dir` and `--no-refresh` go **before** the command. Pass `--dir` to override
 `SESSION_DOCS_DIR`. If the environment variable is unavailable, pass the session documentation directory
 from `~/.config/personal-dotfiles/agent-local.md` with `--dir`. Check those settings before asking for a path.
 
@@ -180,7 +180,7 @@ uv run --no-project <skill-dir>/scripts/model_usage.py [summary|sessions|roles] 
 
 - `roles` groups subagent sessions by role, model and effort. Claude gets the role from the subagent metadata
   file. Codex uses either the rollout's session metadata or `source.subagent.thread_spawn`.
-- Use `python3` directly if the sandbox blocks `uv run` on its cache lock. No packages are needed.
+- No packages are needed. Sandbox cache errors follow the rule at the top of this file.
 - Units differ: Claude counts API responses, Codex counts turns, AgY counts generations. AgY has no token data
   (its protobuf schema is undocumented), so its token columns show `-`.
 - Codex `guardian` sessions (the automatic permission reviewer) are excluded unless `--include-guardian`
@@ -192,5 +192,5 @@ uv run --no-project <skill-dir>/scripts/model_usage.py [summary|sessions|roles] 
 ## Tests
 
 ```bash
-python3 -m unittest discover -s <skill-dir>/scripts
+uv run --no-project python -m unittest discover -s <skill-dir>/scripts
 ```

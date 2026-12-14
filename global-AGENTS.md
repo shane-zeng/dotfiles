@@ -128,6 +128,9 @@ Use `uv` as the preferred tool for Python execution, environment management, and
 - Use `uv run --no-project --with <package> <script.py>` when temporary dependencies are required.
 - Add `--isolated` when strict environment isolation is required.
 - Use `uv run <script.py>` for scripts belonging to existing uv projects.
+- Run existing standalone `.py` files that belong to no uv project, such as
+  scripts bundled with a skill or plugin, with `uv run --no-project <script.py>`.
+  Never invoke them with bare `python3`.
 - Use `uvx <tool>` for standalone Python CLI tools.
 - Prefer inline script dependencies (PEP 723) for reusable standalone scripts.
 
@@ -151,7 +154,15 @@ General restrictions:
 
 - Do not modify or delete existing virtual environments without authorization.
 - Do not automatically install uv if it is unavailable.
-- Do not silently fall back to pip or another package manager when uv fails.
+- Do not silently fall back to system `python3`, `pip`, or any other
+  interpreter or package manager when uv fails.
+- This section takes precedence over skill, plugin, or project documents:
+  when one of them shows `python3 <script>` or says to use `python3` inside
+  the sandbox, run it with `uv run --no-project` instead. Use `python3` only
+  when I explicitly agree.
+- In a sandbox, set `UV_CACHE_DIR="$TMPDIR/uv-cache"` on the first `uv`
+  call instead of waiting for a cache or permission error. If it still
+  fails, report the specific error and stop.
 - Report dependency resolution, installation, or environment errors instead of bypassing them.
 - Avoid unnecessary package installations and network downloads.
 

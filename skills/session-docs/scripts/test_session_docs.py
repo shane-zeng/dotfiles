@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for session_docs.py. Run with: python3 -m unittest discover -s <skill-dir>/scripts"""
+"""Tests for session_docs.py. Run with: uv run --no-project python -m unittest discover -s <skill-dir>/scripts"""
 import contextlib
 import io
 import json
