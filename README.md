@@ -56,6 +56,7 @@ Open a new session to try the roles in a Codex client that supports custom agent
 - Define SSH aliases and identity file paths in `~/.ssh/config`. Keep GitHub owner-to-alias mappings and the default alias for third-party owners in `~/.config/personal-dotfiles/agent-local.md`, which the shared agent instructions read when selecting an alias.
 - Record checkout locations, the session documentation directory, and the specification directory in the local agent instructions. Choose the SSH alias from the GitHub owner.
 - Set `SESSION_DOCS_DIR` to the session documentation directory for the session-docs CLI, or pass `--dir` to override it for a command. Set `DOTFILES_WORKSPACE_DIR` if `doctor.sh` should check a local workspace directory.
+- [session-docs](skills/session-docs/SKILL.md) shows file sizes, reading notes, and related documents in `find`. For long sessions, keep decisions and next steps in `<topic>.md` and up to three reference files in `<topic>/`. Archiving the main document moves the folder with it.
 
 ## Install the Global Links
 

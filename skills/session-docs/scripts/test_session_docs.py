@@ -46,6 +46,8 @@ DOC_EXPORT = """# DEMO-23456 匯出預覽驗收流程
 - 日期：2026-11-18
 - 目的：驗收範疇的具體流程
 - 狀態：進行中
+- 說明：只有要查細節時才讀
+- 主文件：2026-11-18-main.md
 
 ## 進度
 
@@ -180,6 +182,13 @@ class SessionDocsTest(unittest.TestCase):
             self.assertEqual(code, 0, query)
             self.assertIn("export-preview-flows", out.splitlines()[1], query)
 
+    def test_find_shows_size_note_and_parent(self):
+        code, out, _ = self.cli("find", "DEMO-23456")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"export-preview-flows\.md  \(\d+(\.\d)? (KB|B)\)")
+        self.assertIn("說明: 只有要查細節時才讀", out)
+        self.assertIn("主文件: 2026-11-18-main.md", out)
+
     def test_find_by_pr_variants(self):
         for query in ("pr4321", "PR 4321", "#4321", "pr-4321"):
             code, out, _ = self.cli("find", query)
@@ -292,6 +301,72 @@ class SessionDocsTest(unittest.TestCase):
         self.write("_archive/2026-04-23-impl-plan.md", "# x\n")
         self.assertEqual(self.cli("archive", "2026-04-23-impl-plan.md", "--reason", "r", "--yes")[0], 2)
         self.assertEqual(self.cli("archive", "_archive/2026-04-23-impl-plan.md", "--reason", "r", "--yes")[0], 2)
+
+    # ---- topic folders
+    def write_topic(self):
+        self.write("2026-12-01-promo.md", "# 升等報告\n\n- 日期：2026-12-01\n\n## 結論\n\n摘要。\n")
+        self.write("2026-12-01-promo/list.md",
+                   "# 升等報告 — 清單\n\n- 說明：查單號時才讀\n\n## 項目\n\n內容。\n")
+        self.write("2026-12-01-promo/detail.md", "# 升等報告 — 細節\n\n## 項目\n\n內容。\n")
+        self.write("stray-folder/x.md", "# 無主文件的資料夾\n")
+
+    def test_topic_folder_children_are_indexed_with_parent(self):
+        self.write_topic()
+        paths = [d["path"] for d in sd.refresh(self.root)["docs"]]
+        self.assertIn("2026-12-01-promo/list.md", paths)
+        self.assertNotIn("stray-folder/x.md", paths)  # a folder without a main document is ignored
+        _, out, _ = self.cli("find", "升等報告 清單")
+        self.assertIn("主文件: 2026-12-01-promo.md", out)
+        self.assertIn("說明: 查單號時才讀", out)
+        _, out, _ = self.cli("find", "升等報告", "--limit", "3")
+        self.assertIn("子文件 2 份", out)
+
+    def test_read_child_by_name(self):
+        self.write_topic()
+        code, out, _ = self.cli("outline", "list.md")
+        self.assertEqual(code, 0)
+        self.assertIn("項目", out)
+
+    def test_archive_main_document_moves_topic_folder(self):
+        self.write_topic()
+        self.write("2026-12-02-ref.md", "參考 docs/sessions/2026-12-01-promo/list.md\n")
+        code, out, _ = self.cli("archive", "2026-12-01-promo.md", "--reason", "完成", "--update-links")
+        self.assertEqual(code, 0)
+        self.assertIn("子文件資料夾", out)
+        self.assertTrue((self.root / "2026-12-01-promo.md").exists())
+        code, out, _ = self.cli("archive", "2026-12-01-promo.md", "--reason", "完成", "--update-links", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.root / "_archive/2026-12-01-promo.md").exists())
+        self.assertTrue((self.root / "_archive/2026-12-01-promo/list.md").exists())
+        self.assertFalse((self.root / "2026-12-01-promo").exists())
+        self.assertIn("docs/sessions/_archive/2026-12-01-promo/list.md",
+                      (self.root / "2026-12-02-ref.md").read_text(encoding="utf-8"))
+        self.assertEqual(sd.load_manifest(self.root)["2026-12-01-promo/list.md"]["reason"], "完成")
+        self.assertEqual(self.cli("find", "升等報告 清單")[0], 0)  # falls back to the archive
+        self.assertIn("[archived]", self.cli("find", "升等報告 清單", "--include-archived")[1])
+
+    def test_archive_child_then_topic_preserves_separate_reasons(self):
+        self.write_topic()
+        self.write("other.md", "# Other\n")
+        self.write("other/list.md", "# Other list\n")
+        child = "2026-12-01-promo/list.md"
+        candidates = json.loads(self.cli("archive-candidates", "--json")[1])
+        self.assertFalse(any(c["path"].endswith("list.md") for c in candidates))
+        self.assertEqual(self.cli("archive", child, "--reason", "merged", "--yes")[0], 0)
+        self.assertEqual(self.cli("read", "_archive/" + child)[0], 0)
+        self.assertEqual(self.cli("archive", "other.md", "--reason", "other", "--yes")[0], 0)
+        self.assertEqual(self.cli("archive", "2026-12-01-promo.md", "--reason", "done", "--yes")[0], 0)
+        docs = {d["path"]: d for d in sd.refresh(self.root)["docs"]}
+        self.assertEqual(docs["_archive/" + child]["archive"]["reason"], "merged")
+        self.assertEqual(docs["_archive/other/list.md"]["archive"]["reason"], "other")
+        self.assertEqual(docs["_archive/2026-12-01-promo.md"]["children"], ["detail.md", "list.md"])
+
+    def test_archive_child_conflict_leaves_main_in_place(self):
+        self.write_topic()
+        self.write("_archive/2026-12-01-promo/list.md", "# Older list\n")
+        self.assertEqual(self.cli("archive", "2026-12-01-promo.md", "--reason", "r", "--yes")[0], 2)
+        self.assertTrue((self.root / "2026-12-01-promo.md").is_file())
+        self.assertTrue((self.root / "2026-12-01-promo/list.md").is_file())
 
     def test_candidates(self):
         self.write("2026-11-01-save-doc.sh",

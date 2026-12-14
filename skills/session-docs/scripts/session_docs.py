@@ -43,7 +43,7 @@ INDEX_NAME = "index.json"
 ALIASES_NAME = "index.aliases.json"
 ARCHIVE_DIR = "_archive"
 MANIFEST_NAME = "manifest.json"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 HEADER_LINES = 40
 BODY_PREVIEW = 110
 
@@ -92,11 +92,21 @@ def die(message: str, code: int = 2) -> None:
 
 
 def list_docs(root: Path) -> List[str]:
-    """Markdown documents at the top level and directly inside _archive/."""
-    found = [p.name for p in root.glob("*.md") if not p.name.startswith(".")]
-    archive = root / ARCHIVE_DIR
-    if archive.is_dir():
-        found += [f"{ARCHIVE_DIR}/{p.name}" for p in archive.glob("*.md") if not p.name.startswith(".")]
+    """Index one level of topic folders. A separately archived child can have a live parent."""
+    found = []
+    for base in (root, root / ARCHIVE_DIR):
+        if not base.is_dir() or (base != root and base.is_symlink()):
+            continue
+        for path in base.iterdir():
+            if path.name.startswith(".") or path.is_symlink():
+                continue
+            if path.is_file() and path.suffix == ".md":
+                found.append(str(path.relative_to(root)))
+            elif path.is_dir() and not path.name.startswith("_"):
+                main = f"{path.name}.md"
+                if (base / main).is_file() or (root / main).is_file():
+                    found.extend(str(p.relative_to(root)) for p in path.glob("*.md")
+                                 if not p.name.startswith(".") and p.is_file() and not p.is_symlink())
     return sorted(found)
 
 
@@ -213,6 +223,9 @@ def parse_text(rel: str, text: str, repo_pattern: Optional[re.Pattern[str]] = No
             summary = clean_inline(stripped)
             break
     status = meta.get("狀態") or meta.get("status") or meta.get("Status") or ""
+    # 說明: when the document is worth reading; 主文件: the parent of a split-off document.
+    note = meta.get("說明") or meta.get("note") or meta.get("Note") or ""
+    parent = meta.get("主文件") or ""
 
     return {
         "path": rel,
@@ -223,6 +236,8 @@ def parse_text(rel: str, text: str, repo_pattern: Optional[re.Pattern[str]] = No
         "title": title,
         "summary": summary[:160],
         "status": status[:160],
+        "note": clean_inline(note)[:200],
+        "parent": clean_inline(parent)[:160],
         "jira": jira_keys(scan),
         "jira_mentions": jira_keys(text)[:30],
         "prs": [{"number": n, "repo": r} for n, r in sorted(prs.items())],
@@ -335,10 +350,19 @@ def refresh(root: Path, write: bool = True, force: bool = False) -> Dict[str, An
         docs.append(doc)
 
     names = {d["name"] for d in docs}
+    children: Dict[str, List[str]] = {}
     for doc in docs:
         doc["links"] = sorted(r for r in doc.get("md_refs", []) if r in names and r != doc["name"])
         doc["aliases"] = aliases_for(doc, aliases) if isinstance(aliases, dict) else []
-        doc["archive"] = manifest.get(doc["name"], {"reason": None}) if doc["archived"] else None
+        rel = doc["path"].removeprefix(f"{ARCHIVE_DIR}/")
+        doc["archive"] = manifest.get(rel, {"reason": None}) if doc["archived"] else None
+        doc["is_child"] = "/" in rel
+        if doc["is_child"]:
+            folder = Path(doc["path"]).parent
+            doc["parent"] = doc["parent"] or f"{folder.name}.md"
+            children.setdefault(f"{folder}.md", []).append(doc["name"])
+    for doc in docs:
+        doc["children"] = children.get(doc["path"], [])
 
     index = {"version": SCHEMA_VERSION, "repo_prefixes": repo_prefixes, "docs": docs}
     if write:
@@ -497,17 +521,30 @@ def run_search(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery, args: An
 
 # --------------------------------------------------------------------------- output
 
+def human_size(size: Optional[int]) -> str:
+    if size is None:
+        return ""
+    return f"{size / 1024:.1f} KB" if size >= 1024 else f"{size} B"
+
+
 def describe(item: Dict[str, Any], root: Path, position: int) -> str:
     doc = item["doc"]
     tags = list(doc["jira"]) + [f"PR#{p['number']}" for p in doc["prs"]]
     flag = "  [archived]" if doc["archived"] else ""
-    lines = [f"{position}. {doc['date'] or '????-??-??'}  {doc['name']}{flag}",
+    size = human_size(doc.get("size"))
+    lines = [f"{position}. {doc['date'] or '????-??-??'}  {doc['path'] if doc.get('is_child') else doc['name']}{flag}" + (f"  ({size})" if size else ""),
              f"   {doc['title']}"]
     detail = " · ".join(x for x in (" ".join(tags[:6]), ("repos " + ", ".join(doc["repos"][:3])) if doc["repos"] else "",
                                     "比對: " + ", ".join(item["why"])) if x)
     lines.append(f"   {detail}")
     if doc.get("status"):
         lines.append(f"   狀態: {doc['status'][:100]}")
+    if doc.get("note"):
+        lines.append(f"   說明: {doc['note'][:120]}")
+    if doc.get("parent"):
+        lines.append(f"   主文件: {doc['parent']}")
+    if doc.get("children"):
+        lines.append(f"   子文件 {len(doc['children'])} 份（{doc['name'][:-3]}/）：" + "、".join(doc["children"][:6]))
     if item.get("line"):
         lines.append(f"   L{item['line']}: {item['preview']}")
     if doc["archived"] and doc.get("archive") and doc["archive"].get("reason"):
@@ -602,6 +639,8 @@ def cmd_find(args: Any) -> int:
         print(json.dumps({"note": note, "total": len(results), "results": [
             {"path": str(root / r["doc"]["path"]), "name": r["name"], "date": r["date"], "title": r["doc"]["title"],
              "jira": r["doc"]["jira"], "prs": r["doc"]["prs"], "archived": r["doc"]["archived"],
+             "size": r["doc"]["size"], "note": r["doc"]["note"],
+             "parent": r["doc"]["parent"], "children": r["doc"]["children"],
              "score": r["score"], "match": r["why"]} for r in shown]}, ensure_ascii=False, indent=1))
         return 0
     if note:
@@ -705,20 +744,21 @@ def candidates(root: Path, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             if not refs:
                 continue
             if re.search(r"已被|被.{0,12}取代|superseded by", line, re.I) and not re.search(r"原為", line):
-                add(doc["name"], "medium", f"文件自述已被取代：{clean_inline(line)[:90]}", refs[0])
+                add(doc["path"], "medium", f"文件自述已被取代：{clean_inline(line)[:90]}", refs[0])
             elif re.search(r"取代了?|supersedes|併入此|合併了", line, re.I) and not re.search(r"原為", line):
-                add(refs[0], "medium", f"{doc['name']} 自述取代它：{clean_inline(line)[:90]}", doc["name"])
+                add(refs[0], "medium", f"{doc['name']} 自述取代它：{clean_inline(line)[:90]}", doc["path"])
 
     # 3. Same normalized slug: the older document may be a duplicate.
     by_slug: Dict[str, List[Dict[str, Any]]] = {}
     for doc in live:
-        by_slug.setdefault(slug_of(doc["name"]), []).append(doc)
+        slug = Path(doc["path"]).parent / slug_of(doc["name"])
+        by_slug.setdefault(str(slug), []).append(doc)
     for slug, group in by_slug.items():
         if len(group) > 1:
             ordered = sorted(group, key=lambda d: (d["date"] or "", d["name"]))
             newest = ordered[-1]
             for older in ordered[:-1]:
-                add(older["name"], "low", f"與 {newest['name']} 主題相同（slug「{slug}」），可能是舊版", newest["name"])
+                add(older["path"], "low", f"與 {newest['name']} 主題相同（slug「{slug}」），可能是舊版", newest["path"])
     return sorted(found.values(), key=lambda c: (-rank[c["confidence"]], c["path"]))
 
 
@@ -738,12 +778,14 @@ def cmd_candidates(args: Any) -> int:
     return 0
 
 
-def inbound_refs(root: Path, name: str) -> List[Path]:
+def inbound_refs(root: Path, name: str, skip_folder: Optional[str] = None) -> List[Path]:
+    """Documents that mention `name`; documents inside `skip_folder` move together with it and are skipped."""
     hits = []
     for rel in list_docs(root):
-        if rel.split("/")[-1] == name:
+        if rel == name or (skip_folder and rel.startswith(f"{skip_folder}/")):
             continue
-        if name in (root / rel).read_text(encoding="utf-8", errors="replace"):
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        if Path(name).name in text or (skip_folder and f"{skip_folder}/" in text):
             hits.append(root / rel)
     return hits
 
@@ -752,7 +794,7 @@ def cmd_archive(args: Any) -> int:
     root = docs_root(args.dir)
     docs = refresh(root, write=not args.no_refresh)["docs"]
     ref_name = Path(args.ref).name
-    if not ref_name.endswith(".md") and (root / ref_name).is_file():
+    if args.ref == ref_name and not ref_name.endswith(".md") and (root / ref_name).is_file():
         doc_path = ref_name  # non-Markdown derived file (for example a save script)
     else:
         doc = need_doc(root, docs, args.ref)
@@ -760,17 +802,32 @@ def cmd_archive(args: Any) -> int:
             die(f"{doc['path']} 已經在封存區", 2)
         doc_path = doc["path"]
     source = root / doc_path
-    target = root / ARCHIVE_DIR / source.name
-    if target.exists():
-        die(f"封存區已有同名檔案: {target}", 2)
+    archive = root / ARCHIVE_DIR
+    topic = source.stem if doc_path.endswith(".md") and "/" not in doc_path else None
+    children = [d["path"] for d in docs if topic and not d["archived"] and d["path"].startswith(f"{topic}/")]
+    moves = [doc_path]
+    if children:
+        # A previously archived child may already occupy the destination folder.
+        if (archive / topic).is_dir():
+            moves.extend(str(p.relative_to(root)) for p in (root / topic).iterdir())
+        else:
+            moves.append(topic)
+    for rel in moves:
+        target = archive / rel
+        if archive.is_symlink() or target.parent.is_symlink() or target.is_symlink() or target.exists():
+            die(f"封存路徑衝突: {target}", 2)
+        if target.parent.exists() and not target.parent.is_dir():
+            die(f"封存路徑不是資料夾: {target.parent}", 2)
     superseded = None
     if args.superseded_by:
         other, _ = resolve_ref(root, docs, args.superseded_by)
         if not other:
             die(f"--superseded-by 找不到對應文件: {args.superseded_by}", 1)
-        superseded = other["name"]
-    refs = inbound_refs(root, source.name)
-    print(("執行" if args.yes else "預覽（dry-run；加 --yes 才會執行）") + f"：{doc_path} → {ARCHIVE_DIR}/{source.name}")
+        superseded = other["path"]
+    refs = inbound_refs(root, doc_path, topic if children else None)
+    print(("執行" if args.yes else "預覽（dry-run；加 --yes 才會執行）") + f"：{doc_path} → {ARCHIVE_DIR}/{doc_path}")
+    if children:
+        print(f"  同時搬移子文件資料夾 {topic}/（{len(children)} 份）")
     print(f"  原因：{args.reason}" + (f"；取代者：{superseded}" if superseded else ""))
     if refs:
         print(f"  其他文件提到此檔名（{len(refs)} 份）：")
@@ -780,20 +837,29 @@ def cmd_archive(args: Any) -> int:
     if not args.yes:
         return 0
 
-    (root / ARCHIVE_DIR).mkdir(exist_ok=True)
-    tracked = git(root, "ls-files", "--error-unmatch", doc_path) is not None
-    if not (tracked and git(root, "mv", doc_path, f"{ARCHIVE_DIR}/{source.name}") is not None):
-        os.rename(source, target)
     entries = load_manifest(root)
-    entries[source.name] = {"archived_at": date.today().isoformat(), "reason": args.reason,
-                            "superseded_by": superseded}
+    for rel in moves:
+        (archive / rel).parent.mkdir(parents=True, exist_ok=True)
+        tracked = git(root, "ls-files", "--error-unmatch", "--", rel) is not None
+        if not (tracked and git(root, "mv", "--", rel, f"{ARCHIVE_DIR}/{rel}") is not None):
+            os.rename(root / rel, archive / rel)
+    if children and (root / topic).is_dir():
+        (root / topic).rmdir()
+    for rel in [doc_path] + children:
+        entries[rel] = {"archived_at": date.today().isoformat(), "reason": args.reason,
+                        "superseded_by": superseded if rel == doc_path else doc_path}
     save_manifest(root, entries)
     if args.update_links:
-        old, new = f"docs/sessions/{source.name}", f"docs/sessions/{ARCHIVE_DIR}/{source.name}"
+        pairs = [(f"docs/sessions/{doc_path}", f"docs/sessions/{ARCHIVE_DIR}/{doc_path}")]
+        if children:
+            pairs.append((f"docs/sessions/{topic}/", f"docs/sessions/{ARCHIVE_DIR}/{topic}/"))
         for ref in refs:
             text = ref.read_text(encoding="utf-8")
-            if old in text:
-                ref.write_text(text.replace(old, new), encoding="utf-8")
+            new_text = text
+            for old, new in pairs:
+                new_text = new_text.replace(old, new)
+            if new_text != text:
+                ref.write_text(new_text, encoding="utf-8")
                 print(f"  已更新連結：{ref.relative_to(root)}")
     refresh(root, write=True)
     print("完成。已移動、寫入 manifest 並更新索引。")

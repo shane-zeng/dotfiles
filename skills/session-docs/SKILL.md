@@ -1,6 +1,6 @@
 ---
 name: session-docs
-description: Locate and read the user's saved session documents (docs/sessions/*.md) without the user pasting a path. Use when the user says to read, open, continue, or look up a session by Jira key (ABC-1234), PR number (pr1234), topic, date, alias, or Codex chat id, or asks for one section of such a document (for example the conclusion). Also use to see why a session was archived or to propose archiving, to record model and reasoning effort after a user-requested session save, or when the user asks about model and effort usage. Native logs are used only as a source for usage metadata.
+description: Save, split, locate and read session documents without the user pasting a path. Use when the user says to read, open, continue, or look up a session by Jira key (ABC-1234), PR number (pr1234), topic, date, alias, or Codex chat id, or asks for one section of such a document (for example the conclusion). Also use to see why a session was archived or to propose archiving, to record model and reasoning effort after a user-requested session save, or when the user asks about model and effort usage. Native logs are used only as a source for usage metadata.
 ---
 
 # Session documents
@@ -35,10 +35,15 @@ The index refreshes when the prefix list changes.
    - One clear match: use it.
    - Several close matches: show the candidates (date, title, file name) and ask which one. Do not guess.
    - No match: retry once with fewer or different words. Then say nothing was found; do not invent a path.
-3. **Read only what is needed.** For a whole-document request, `read <ref>`. When the user names a part
-   ("the conclusion", "the second round"), run `outline <ref>` and then
-   `read <ref> --section "<heading text>"` (or `--section "#N"`). Long documents are truncated at 40,000
-   characters; read by section or `--lines A-B` instead of reading everything.
+3. **Read only what is needed.** Reading cost is the main thing to control. `find` prints each document's
+   size, its `說明` (when to read it) and its `主文件` (parent). Choose from that output; do not open a file
+   to find out whether it is relevant.
+   - Small document (under about 15 KB) or the user wants all of it: `read <ref>`.
+   - Large document, or the user names a part ("the conclusion", "the second round"): run `outline <ref>`,
+     then `read <ref> --section "<heading text>"` (or `--section "#N"`) or `--lines A-B`.
+   - A main document with split-off files: read the main document first. Open a child only when its `說明`
+     says the current question needs it.
+   - Documents are truncated at 40,000 characters; never rely on reading a large one whole.
 4. **Say which file you used** (name and date), so the user can correct a wrong pick.
 
 `<ref>` is a file name, a path, or a query that resolves to exactly one document; exit code 3 means ambiguous
@@ -61,6 +66,36 @@ The index refreshes itself on every `find`, `outline`, and `read` (change detect
 not need manual upkeep. Refreshing may modify `index.json`, which is tracked in the sessions repository; mention
 it if the user is about to commit.
 
+## Saving and splitting
+
+The goal is that a later session can resume by reading a small main document, and reads the bulk only when
+needed. Decide while saving a new document; do not re-split an existing one without showing the proposed split
+and getting confirmation.
+
+Split when reading the whole document would be costly and its parts are used differently:
+
+- It would exceed about 30 KB, or one `read` would hit the 40,000-character truncation.
+- It mixes **conclusion material** (decisions, current state, what to do next) with **reference material**
+  (per-item lists, raw records, appendices). Move the reference material out.
+- It holds independent topics that can be continued separately and have their own Jira keys or status.
+
+Do not split short documents, one continuous line of reasoning, or content that is only complete when read
+together; the extra read round trip costs more than it saves.
+
+When splitting:
+
+- Keep the **main document** small: conclusions, current state, next steps, and a list of the child files.
+- Give each child file the standard metadata block (date, Jira, status as they apply) plus
+  `- 說明：<one line saying when it is worth reading>`, for example "Per-ticket list; read only when looking
+  up a ticket number." `find` shows it without opening the file.
+- **Layout.** The main document stays at the top level: `<topic>.md`. Children go in a folder named after it,
+  without `.md`: `<topic>/<child>.md`. Only this one level is indexed, and only when `<topic>.md` exists next
+  to the folder. Do not nest deeper and do not scatter children across the top level.
+- The parent link is implied by the folder; `find` prints `主文件` for a child and `子文件 N 份` for the main
+  document. A child's `<ref>` can be its file name or `<topic>/<child>.md`.
+- Keep a topic to the main document plus at most 3 children; merge before adding more.
+- Report to the user how many files were written and why, then record model and effort for each file.
+
 ## Archived documents
 
 A document is archived when it is under `docs/sessions/_archive/`. The path is the only source of truth; do not
@@ -82,12 +117,14 @@ confirmed that specific document**.
 2. Archive only these cases: the document was **superseded or merged** into a newer one; it is a **derived
    artifact** whose content already lives in a main document (for example a save script); or it is a
    **fragment** already folded into a main document.
-3. Do **not** archive because of age or because a document says "done". Old research and design decisions stay
+3. Archiving a main document moves its topic folder with it (children are recorded by relative path in the manifest); a
+   child can also be archived on its own. Archive a finished topic as a whole, after the user confirms.
+4. Do **not** archive because of age or because a document says "done". Old research and design decisions stay
    useful.
-4. Run `archive REF --reason "..." [--superseded-by REF2]` without `--yes` first and show the preview. It lists
+5. Run `archive REF --reason "..." [--superseded-by REF2]` without `--yes` first and show the preview. It lists
    other documents that mention the file name; those links break after the move. `--update-links` rewrites only
    full-path references (`docs/sessions/<name>`). Then ask for confirmation and run again with `--yes`.
-5. Every archive needs a reason, recorded in `_archive/manifest.json`.
+6. Every archive needs a reason, recorded in `_archive/manifest.json`.
 
 ## Aliases
 
@@ -97,7 +134,7 @@ Rebuilding the index never removes them. Add an alias only when the user asks.
 
 ## Limits
 
-- Only documents saved as Markdown are indexed (top level and `_archive/`). Native chat transcripts
+- Only documents saved as Markdown are indexed (top level, one level of topic folders, and `_archive/`). Native chat transcripts
   (`~/.codex/sessions`, `~/.claude/projects`) are out of scope. When a document records a chat id, `find` can
   match it, but resuming that chat is up to the user.
 - Metadata is extracted from the title and the bullet block before the first `##` section (date, PR, Jira,
