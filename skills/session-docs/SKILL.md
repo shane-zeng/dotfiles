@@ -108,23 +108,8 @@ add markers inside documents.
 - Results from the archive are labeled `[archived]`. The reason and replacement come from
   `_archive/manifest.json`. Tell the user a document is archived and point to its replacement before relying on it.
 
-### Archiving
-
-Archiving is a judgment call and changes file locations, so **only run `archive ... --yes` after the user has
-confirmed that specific document**.
-
-1. Run `archive-candidates` to propose. Candidates are suggestions with a confidence label, not decisions.
-2. Archive only these cases: the document was **superseded or merged** into a newer one; it is a **derived
-   artifact** whose content already lives in a main document (for example a save script); or it is a
-   **fragment** already folded into a main document.
-3. Archiving a main document moves its topic folder with it (children are recorded by relative path in the manifest); a
-   child can also be archived on its own. Archive a finished topic as a whole, after the user confirms.
-4. Do **not** archive because of age or because a document says "done". Old research and design decisions stay
-   useful.
-5. Run `archive REF --reason "..." [--superseded-by REF2]` without `--yes` first and show the preview. It lists
-   other documents that mention the file name; those links break after the move. `--update-links` rewrites only
-   full-path references (`docs/sessions/<name>`). Then ask for confirmation and run again with `--yes`.
-6. Every archive needs a reason, recorded in `_archive/manifest.json`.
+When proposing or performing archiving, read [references/archiving.md](references/archiving.md) first;
+never run `archive ... --yes` without the user confirming that specific document.
 
 ## Aliases
 
@@ -146,50 +131,23 @@ Rebuilding the index never removes them. Add an alias only when the user asks.
 
 ## Model and effort usage
 
-`scripts/model_usage.py` reads native Claude Code, Codex and AgY logs without changing them.
-By default, `save` keeps one row per session in `~/.local/state/session-docs/model-usage.jsonl`.
-Override the location with `--out` or `MODEL_USAGE_OUT` to reuse an existing history, including a
-previous `docs/sessions/model-usage.jsonl`. Keep the history and raw reports private. They can include
-session IDs, titles, local paths and part of the first AgY prompt.
+`scripts/model_usage.py` reads native Claude Code, Codex and AgY logs without changing them, and saves local
+history to `~/.local/state/session-docs/model-usage.jsonl` (override with `--out` or `MODEL_USAGE_OUT`; keep
+history and raw reports private).
 
 **After saving or updating a session document at the user's request, record the model and effort, then save
-the local history.** `meta --apply` writes two bullets into the document's metadata block under the H1
-(or creates the block):
-
-```markdown
-- 模型：claude-opus-5-5
-- 推理強度：high
-```
+the local history:**
 
 ```bash
 uv run --no-project <skill-dir>/scripts/model_usage.py meta --apply <document.md>
 uv run --no-project <skill-dir>/scripts/model_usage.py save
 ```
 
-- `meta` finds the running session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. Without either (for
-  example AgY), pass `--tool agy|codex|claude`: it then takes the latest session of that tool that started in
-  the current directory, and fails rather than guess when there is none. `--session ID` picks one explicitly.
-  It prints the chosen session on stderr; check it matches before relying on the bullets.
-- The values cover the session so far. If the model or effort changed, the bullets list each one with its
-  count (`high×40、medium×5`). Subagents are not included.
-- Do not copy token numbers into the document unless the user asks.
-
-Reports merge the file with the live transcripts, so purged sessions still appear:
-
-```bash
-uv run --no-project <skill-dir>/scripts/model_usage.py [summary|sessions|roles] [--tool claude|codex|agy] [--since YYYY-MM-DD] [--main-only] [--json]
-```
-
-- `roles` groups subagent sessions by role, model and effort. Claude gets the role from the subagent metadata
-  file. Codex uses either the rollout's session metadata or `source.subagent.thread_spawn`.
-- No packages are needed. Sandbox cache errors follow the rule at the top of this file.
-- Units differ: Claude counts API responses, Codex counts turns, AgY counts generations. AgY has no token data
-  (its protobuf schema is undocumented), so its token columns show `-`.
-- Codex `guardian` sessions (the automatic permission reviewer) are excluded unless `--include-guardian`
-  is given.
-- Codex compresses older sessions to `.jsonl.zst`. They are read through the `zstd` command; without it the
-  script warns on stderr and skips them, so Codex history is incomplete.
-- AgY fields were found by inspecting real data; if a report shows many `unknown` efforts, the format changed.
+- When `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID` are absent (for example AgY), pass `--tool agy|codex|claude`
+  or `--session ID`, and verify the chosen session printed on stderr. Do not copy token numbers into the document
+  unless asked.
+- For usage reports (`summary`, `sessions`, `roles`), options, and tool-specific caveats, read
+  [references/model-usage.md](references/model-usage.md).
 
 ## Tests
 
