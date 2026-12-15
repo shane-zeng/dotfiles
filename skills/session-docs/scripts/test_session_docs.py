@@ -386,6 +386,26 @@ class SessionDocsTest(unittest.TestCase):
         # Candidates must never move anything.
         self.assertTrue((self.root / "2026-04-23-impl-plan.md").exists())
 
+    def test_find_partial_index_match_does_not_hide_full_body_match(self):
+        self.write("2026-12-03-partial.md", "# alpha only\n\n- 日期：2026-12-03\n\nNothing else.\n")
+        self.write("2026-12-02-full-body.md",
+                   "# Unrelated title\n\n- 日期：2026-12-02\n\nIntro line.\n\n## Details\n\nContains alpha and beta together.\n")
+        code, out, _ = self.cli("find", "alpha", "beta", "--json")
+        self.assertEqual(code, 0)
+        names = [r["name"] for r in json.loads(out)["results"]]
+        self.assertEqual(names[0], "2026-12-02-full-body.md")
+        self.assertIn("2026-12-03-partial.md", names)
+
+    def test_archive_refuses_system_and_index_files(self):
+        self.cli("build")
+        self.write(sd.ALIASES_NAME, "{}\n")
+        self.write(".gitignore", "index.json\n")
+        for name in (sd.INDEX_NAME, sd.ALIASES_NAME, ".gitignore"):
+            code, _, err = self.cli("archive", name, "--reason", "r", "--yes")
+            self.assertEqual(code, 2, msg=name)
+            self.assertIn("不可封存", err)
+            self.assertTrue((self.root / name).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

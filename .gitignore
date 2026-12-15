@@ -2,3 +2,5 @@
 /claude/settings.json
 model-usage.jsonl
 model-usage.jsonl.lock
+__pycache__/
+*.py[cod]

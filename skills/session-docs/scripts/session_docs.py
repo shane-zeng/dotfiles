@@ -501,6 +501,35 @@ def search_body(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery) -> List
     return sorted(results, key=sort_key)
 
 
+def _search_pool(root: Path, pool: List[Dict[str, Any]], pq: ParsedQuery) -> List[Dict[str, Any]]:
+    index_results = search_index(pool, pq)
+    if any(r["hits"] == r["need"] for r in index_results):
+        return index_results
+    body_results = search_body(root, pool, pq)
+    if not body_results:
+        return index_results
+    by_path = {r["doc"]["path"]: dict(r) for r in index_results}
+    merged: List[Dict[str, Any]] = []
+    for body in body_results:
+        path = body["doc"]["path"]
+        idx = by_path.pop(path, None)
+        if idx:
+            why = list(idx["why"])
+            if "body" not in why:
+                why.append("body")
+            merged.append({
+                "doc": body["doc"], "name": body["name"], "date": body["date"],
+                "score": idx["score"] + body["score"],
+                "hits": body["hits"], "need": body["need"], "why": why,
+                "line": body["line"], "preview": body["preview"],
+            })
+        else:
+            merged.append(body)
+    full = sorted(merged, key=sort_key)
+    partial = sorted(by_path.values(), key=sort_key)
+    return full + partial
+
+
 def run_search(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery, args: Any) -> Tuple[List[Dict[str, Any]], str]:
     live = [d for d in docs if not d["archived"]]
     archived = [d for d in docs if d["archived"]]
@@ -510,10 +539,10 @@ def run_search(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery, args: An
         pool, fallback = docs, []
     else:
         pool, fallback = live, archived
-    results = search_index(pool, pq) or search_body(root, pool, pq)
+    results = _search_pool(root, pool, pq)
     note = ""
     if not results and fallback:
-        results = search_index(fallback, pq) or search_body(root, fallback, pq)
+        results = _search_pool(root, fallback, pq)
         if results:
             note = "沒有在現行文件找到，以下結果來自封存（_archive）"
     return results, note
@@ -795,6 +824,8 @@ def cmd_archive(args: Any) -> int:
     docs = refresh(root, write=not args.no_refresh)["docs"]
     ref_name = Path(args.ref).name
     if args.ref == ref_name and not ref_name.endswith(".md") and (root / ref_name).is_file():
+        if ref_name in {INDEX_NAME, ALIASES_NAME, MANIFEST_NAME} or ref_name.startswith("."):
+            die(f"不可封存系統或索引檔案: {ref_name}", 2)
         doc_path = ref_name  # non-Markdown derived file (for example a save script)
     else:
         doc = need_doc(root, docs, args.ref)
