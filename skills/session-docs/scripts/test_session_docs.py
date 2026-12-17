@@ -175,6 +175,37 @@ class SessionDocsTest(unittest.TestCase):
                 doc = next(d for d in index["docs"] if d["name"] == "repo-names.md")
                 self.assertEqual(doc["repos"], expected)
 
+    def test_repo_prefixes_come_from_config_file_unless_environment_is_set(self):
+        self.write("repo-names.md", "# Repositories\n\n- Repo: Sample-UI, Demo-API, ignored-name\n")
+        (self.root / sd.CONFIG_NAME).write_text(json.dumps({"repo_prefixes": ["Sample", " demo "]}), encoding="utf-8")
+
+        def repos():
+            self.assertEqual(self.cli("build")[0], 0)
+            return next(d for d in sd.load_index(self.root)["docs"] if d["name"] == "repo-names.md")["repos"]
+
+        with patch.dict(os.environ):
+            os.environ.pop(sd.ENV_REPO_PREFIXES, None)
+            self.assertEqual(repos(), ["demo-api", "sample-ui"])
+            self.assertEqual(sd.load_index(self.root)["repo_prefixes"], ["demo", "sample"])
+        for env, expected in (("demo", ["demo-api"]), ("", [])):
+            with self.subTest(env=env), patch.dict(os.environ, {sd.ENV_REPO_PREFIXES: env}):
+                self.assertEqual(repos(), expected)
+
+    def test_malformed_config_file_is_an_error(self):
+        for content in ("{not json", json.dumps({"repo_prefixes": "demo"}), json.dumps(["demo"])):
+            (self.root / sd.CONFIG_NAME).write_text(content, encoding="utf-8")
+            with self.subTest(content=content), patch.dict(os.environ):
+                os.environ.pop(sd.ENV_REPO_PREFIXES, None)
+                code, _, err = self.cli("build")
+                self.assertEqual(code, 2)
+                self.assertIn(sd.CONFIG_NAME, err)
+
+    def test_config_file_cannot_be_archived(self):
+        (self.root / sd.CONFIG_NAME).write_text(json.dumps({"repo_prefixes": []}), encoding="utf-8")
+        code, _, err = self.cli("archive", sd.CONFIG_NAME, "--reason", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("不可封存", err)
+
     # ---- find
     def test_find_by_jira_variants(self):
         for query in ("DEMO-23456", "demo23456", "demo 23456", "23456"):

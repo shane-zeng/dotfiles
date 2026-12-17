@@ -4,8 +4,8 @@
 
 ## 設定
 
-- **文件目錄**：以環境變數 `SESSION_DOCS_DIR` 指定；未設定時，改用 `~/.config/personal-dotfiles/agent-local.md` 記錄的目錄並以 `--dir` 傳入。
-- **repo 名稱索引**（選用）：GitHub PR 網址與 `owner/repo#1234` 會自動索引；若要連檔名或標題中的裸 repo 名稱一起索引，設定 `SESSION_DOCS_REPO_PREFIXES`（以逗號分隔的前綴，例如 `example,demo`）。
+- **文件目錄**：以環境變數 `SESSION_DOCS_DIR` 指定；未設定時，改用全域或本機 agent 指示中記錄的目錄，並以 `--dir` 傳入。
+- **repo 名稱索引**（選用）：GitHub PR 網址與 `owner/repo#1234` 會自動索引；若要連檔名或標題中的裸 repo 名稱一起索引，在文件目錄放 `index.config.json`，例如 `{"repo_prefixes": ["example", "demo"]}`。設定放在文件旁邊，各 agent 的索引結果才會一致；環境變數 `SESSION_DOCS_REPO_PREFIXES`（逗號分隔）有設定時優先，設成空值代表不索引。
 - **模型紀錄**：本機歷史預設存在 `~/.local/state/session-docs/model-usage.jsonl`，可用 `--out` 或 `MODEL_USAGE_OUT` 覆寫；歷史與原始報表屬個人資料，不要提交到版控。
 
 ## 核心流程

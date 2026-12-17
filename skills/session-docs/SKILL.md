@@ -19,13 +19,16 @@ uv run --no-project <skill-dir>/scripts/session_docs.py [--dir DIR] [--no-refres
 In a sandbox, set `UV_CACHE_DIR="$TMPDIR/uv-cache"` on the first call. If `uv run` still fails, report the specific
 error and stop; do not fall back to `python3`. No packages are needed. `--dir` and `--no-refresh` go **before** the command. Pass `--dir` to override
 `SESSION_DOCS_DIR`. If the environment variable is unavailable, pass the session documentation directory
-from `~/.config/personal-dotfiles/agent-local.md` with `--dir`. Check those settings before asking for a path.
+named in the user's global or local agent instructions with `--dir`. Check those instructions before asking
+for a path.
 
 Repository names in GitHub pull request URLs and `owner/repo#1234` references are indexed automatically.
-To also index bare repository names in the filename, title, or metadata block, set
-`SESSION_DOCS_REPO_PREFIXES` in the environment that runs the script. Use comma-separated prefixes
-without the trailing hyphen, for example `example,demo` to match `example-web` and `demo-api`.
-The index refreshes when the prefix list changes.
+To also index bare repository names in the filename, title, or metadata block, list their prefixes without
+the trailing hyphen in `index.config.json` next to the documents, for example
+`{"repo_prefixes": ["example", "demo"]}` to match `example-web` and `demo-api`. Keeping the list there means
+every agent indexes the same way. `SESSION_DOCS_REPO_PREFIXES` (comma-separated) overrides the file when it is
+set, even to an empty value. The index refreshes when the prefix list changes, and a malformed file is an
+error. Do not edit the file unless the user asks.
 
 ## Workflow
 

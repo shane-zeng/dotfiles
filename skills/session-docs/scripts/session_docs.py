@@ -41,6 +41,7 @@ ENV_DIR = "SESSION_DOCS_DIR"
 ENV_REPO_PREFIXES = "SESSION_DOCS_REPO_PREFIXES"
 INDEX_NAME = "index.json"
 ALIASES_NAME = "index.aliases.json"
+CONFIG_NAME = "index.config.json"
 ARCHIVE_DIR = "_archive"
 MANIFEST_NAME = "manifest.json"
 SCHEMA_VERSION = 3
@@ -322,9 +323,31 @@ def load_index(root: Path) -> Dict[str, Any]:
     return data if isinstance(data, dict) and data.get("version") == SCHEMA_VERSION else {}
 
 
+def configured_repo_prefixes(root: Path) -> List[str]:
+    """Repository name prefixes: the environment variable when it is set (even empty), else index.config.json.
+
+    The config file lives with the documents so every agent indexes them the same way; an agent that saw a
+    different prefix list would reparse every document and rewrite the tracked index. A malformed file is
+    an error rather than "no prefixes" for the same reason.
+    """
+    if ENV_REPO_PREFIXES in os.environ:
+        configured = os.environ[ENV_REPO_PREFIXES].split(",")
+    else:
+        path = root / CONFIG_NAME
+        if not path.exists():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            die(f"cannot read {path}: {exc}", 2)
+        configured = data.get("repo_prefixes", []) if isinstance(data, dict) else None
+        if not isinstance(configured, list) or not all(isinstance(p, str) for p in configured):
+            die(f"{path}: repo_prefixes must be a list of strings", 2)
+    return sorted({prefix.strip().lower() for prefix in configured if prefix.strip()})
+
+
 def refresh(root: Path, write: bool = True, force: bool = False) -> Dict[str, Any]:
-    configured_prefixes = os.environ.get(ENV_REPO_PREFIXES, "").split(",")
-    repo_prefixes = sorted({prefix.strip().lower() for prefix in configured_prefixes if prefix.strip()})
+    repo_prefixes = configured_repo_prefixes(root)
     repo_pattern = None
     if repo_prefixes:
         alternatives = "|".join(re.escape(prefix) for prefix in repo_prefixes)
@@ -824,7 +847,7 @@ def cmd_archive(args: Any) -> int:
     docs = refresh(root, write=not args.no_refresh)["docs"]
     ref_name = Path(args.ref).name
     if args.ref == ref_name and not ref_name.endswith(".md") and (root / ref_name).is_file():
-        if ref_name in {INDEX_NAME, ALIASES_NAME, MANIFEST_NAME} or ref_name.startswith("."):
+        if ref_name in {INDEX_NAME, ALIASES_NAME, CONFIG_NAME, MANIFEST_NAME} or ref_name.startswith("."):
             die(f"不可封存系統或索引檔案: {ref_name}", 2)
         doc_path = ref_name  # non-Markdown derived file (for example a save script)
     else:
