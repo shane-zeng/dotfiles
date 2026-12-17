@@ -539,9 +539,11 @@ def meta_lines(s):
 
 
 def apply_meta(path, new_lines):
-    """Insert or replace the two bullets in a document's metadata block (the bullets under the H1).
+    """Add the two bullets as a new group in a document's metadata block (the bullets under the H1).
 
-    Returns True if the file changed. A document without a metadata block gets one right after
+    Existing 模型 / 推理強度 groups are kept; a group identical to `new_lines` makes this a no-op. Because
+    the group is matched by value, re-running after the session's model/effort counts changed adds another
+    group. Returns True if the file changed. A document without a metadata block gets one right after
     the H1, so the bullets stay where session-docs looks for them.
     """
     with open(path, encoding="utf-8") as fh:
@@ -553,7 +555,15 @@ def apply_meta(path, new_lines):
     end = start
     while end < len(lines) and RE_META_LINE.match(lines[end]):
         end += 1
-    block = [l for l in lines[start:end] if not RE_OWN_META.match(l)] + new_lines
+    block = lines[start:end]
+    # Each session adds its own 模型 / 推理強度 pair. Pairs already in the block belong to earlier sessions
+    # (for example an earlier step of the same task) and must stay untouched, so never replace them: append
+    # a new pair after the last existing one. An identical pair means this session was already recorded.
+    if any(block[i:i + len(new_lines)] == new_lines for i in range(len(block))):
+        return False
+    own = [i for i, l in enumerate(block) if RE_OWN_META.match(l)]
+    at = own[-1] + 1 if own else len(block)
+    block = block[:at] + new_lines + block[at:]
     after = [""] if end < len(lines) and lines[end].strip() else []
     new = lines[:h1 + 1] + ([""] if h1 >= 0 else []) + block + after + lines[end:]
     if new == lines:

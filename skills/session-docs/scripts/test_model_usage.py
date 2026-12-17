@@ -124,10 +124,17 @@ class DocumentMetadata(unittest.TestCase):
         _, _, out = self.apply("# T\n\n## A\n- item\n")
         self.assertEqual(out, "# T\n\n- 模型：m\n- 推理強度：e\n\n## A\n- item\n")
 
-    def test_replaces_old_values(self):
-        _, _, out = self.apply("# T\n\n- 模型：old\n- 推理強度：old\n- 日期：d\n\n## A\n")
-        self.assertEqual(out.count("模型"), 1)
-        self.assertIn("- 模型：m", out)
+    def test_keeps_earlier_group_and_appends_new_one(self):
+        # An earlier session already recorded its model: it must not be overwritten.
+        text = "# T\n\n- 模型：old\n- 推理強度：old\n- 日期：d\n\n## A\n"
+        changed, again, out = self.apply(text)
+        self.assertEqual((changed, again), (True, False))
+        self.assertEqual(out, "# T\n\n- 模型：old\n- 推理強度：old\n- 模型：m\n- 推理強度：e\n- 日期：d\n\n## A\n")
+
+    def test_identical_group_is_noop(self):
+        text = "# T\n\n- 模型：old\n- 推理強度：old\n- 模型：m\n- 推理強度：e\n\n## A\n"
+        changed, again, out = self.apply(text)
+        self.assertEqual((changed, again, out), (False, False, text))
 
     def test_meta_uses_latest_agy_session_even_inside_codex(self):
         session = {

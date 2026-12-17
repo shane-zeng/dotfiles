@@ -26,6 +26,10 @@ uv run --no-project <skill-dir>/scripts/model_usage.py save
   It prints the chosen session on stderr; check it matches before relying on the bullets.
 - The values cover the session so far. If the model or effort changed, the bullets list each one with its
   count (`high×40、medium×5`). Subagents are not included.
+- Existing 模型 / 推理強度 bullets are never overwritten: each run adds a new pair after the last existing one
+  (a note that already holds an earlier step's model gets the current session's model as a second pair).
+  A pair identical to one already present is skipped; if the session's counts changed since the last run, a
+  new pair is added rather than the old one edited.
 - Do not copy token numbers into the document unless the user asks.
 
 ## Usage reports
