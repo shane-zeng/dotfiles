@@ -77,7 +77,7 @@ check_link "$repo_dir/codex-global-AGENTS.md" "$codex_dir/AGENTS.md" || failed=1
 check_link "$repo_dir/agy-global-AGENTS.md" "$agy_dir/AGENTS.md" || failed=1
 check_link "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md" || failed=1
 check_link "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md" || failed=1
-for skill in session-docs general-code-review; do
+for skill in session-docs general-code-review pr-review-judge; do
     check_link "$repo_dir/skills/$skill" "$HOME/.agents/skills/$skill" || failed=1
     check_link "$repo_dir/skills/$skill" "$agy_dir/config/skills/$skill" || failed=1
 done
@@ -101,7 +101,7 @@ link_path "$repo_dir/codex-global-AGENTS.md" "$codex_dir/AGENTS.md"
 link_path "$repo_dir/agy-global-AGENTS.md" "$agy_dir/AGENTS.md"
 link_path "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md"
 link_path "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md"
-for skill in session-docs general-code-review; do
+for skill in session-docs general-code-review pr-review-judge; do
     link_path "$repo_dir/skills/$skill" "$HOME/.agents/skills/$skill"
     link_path "$repo_dir/skills/$skill" "$agy_dir/config/skills/$skill"
 done

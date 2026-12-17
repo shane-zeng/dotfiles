@@ -42,7 +42,7 @@ check_link "$repo_dir/codex-global-AGENTS.md" "$codex_dir/AGENTS.md"
 check_link "$repo_dir/agy-global-AGENTS.md" "$agy_dir/AGENTS.md"
 check_link "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md"
 check_link "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md"
-for skill in session-docs general-code-review; do
+for skill in session-docs general-code-review pr-review-judge; do
     check_link "$repo_dir/skills/$skill" "$HOME/.agents/skills/$skill"
     check_link "$repo_dir/skills/$skill" "$agy_dir/config/skills/$skill"
 done
