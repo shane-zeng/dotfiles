@@ -32,7 +32,7 @@ To update the terminal pin, review the fork changes, update the pin in `bootstra
 
 - `global-AGENTS.md` is shared personal guidance linked to `~/.claude/CLAUDE.md`. The root `AGENTS.md` applies to this repository.
 - `codex-global-AGENTS.md` and `agy-global-AGENTS.md` are linked to `~/.codex/AGENTS.md` and `~/.gemini/AGENTS.md`, respectively. Codex uses `$CODEX_HOME` when set. Both entry points use the installed symlink to locate the shared guidance and commit guide.
-- `claude/commands/commit.md` is Claude Code’s command entry point to the shared commit guide. The installer links `session-docs`, `general-code-review`, and `pr-review-judge` under both `~/.agents/skills/` and `~/.gemini/config/skills/`. See [Antigravity customization discovery](https://antigravity.google/docs/customization-discovery/).
+- `claude/commands/commit.md` is Claude Code’s command entry point to the shared commit guide. The installer links `session-docs`, `general-code-review`, `pr-review-judge`, and `gws-workspace` under both `~/.agents/skills/` and `~/.gemini/config/skills/`. See [Antigravity customization discovery](https://antigravity.google/docs/customization-discovery/).
 - The installer reports conflicts before installing and leaves existing app settings intact. Review any conflicting paths before rerunning it.
 
 On a fresh setup, the installer copies [Claude Code settings](claude/settings.json.example) to `~/.claude/settings.json` and [Antigravity CLI settings](agy/settings.json.example) to `~/.gemini/antigravity-cli/settings.json`. Both are regular files that the apps can update locally. Configure trusted workspaces on each Mac.
