@@ -81,7 +81,7 @@ for instructions in global-AGENTS.md global-git-commit-instructions.md; do
 done
 check_link "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md" || failed=1
 check_link "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md" || failed=1
-for skill in session-docs general-code-review pr-review-judge gws-workspace; do
+for skill in session-docs general-code-review pr-review-judge gws-workspace notion-project-notes; do
     check_link "$repo_dir/skills/$skill" "$HOME/.agents/skills/$skill" || failed=1
     check_link "$repo_dir/skills/$skill" "$agy_dir/config/skills/$skill" || failed=1
 done
@@ -109,7 +109,7 @@ for instructions in global-AGENTS.md global-git-commit-instructions.md; do
 done
 link_path "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md"
 link_path "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md"
-for skill in session-docs general-code-review pr-review-judge gws-workspace; do
+for skill in session-docs general-code-review pr-review-judge gws-workspace notion-project-notes; do
     link_path "$repo_dir/skills/$skill" "$HOME/.agents/skills/$skill"
     link_path "$repo_dir/skills/$skill" "$agy_dir/config/skills/$skill"
 done
