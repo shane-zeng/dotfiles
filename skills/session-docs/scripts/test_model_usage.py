@@ -148,6 +148,36 @@ class DocumentMetadata(unittest.TestCase):
                 self.assertEqual(mu.run_meta(args, [session]), 0)
         self.assertIn("- 模型：opus、sonnet", out.getvalue())
 
+    def test_meta_apply_warns_only_for_bloated_active_main_docs(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        session = {
+            "tool": "agy", "kind": "main", "key": "agy-1", "session_id": "agy-1",
+            "cwd": os.getcwd(), "started": None, "ended": None, "title": "", **self.session,
+        }
+        big = "# Big\n\n- 日期：2026-12-19\n\n" + ("a" * mu.BLOAT_THRESHOLD_BYTES) + "\n"
+        small = "# Small\n\n- 日期：2026-12-19\n\nshort\n"
+
+        def run_on(rel, content):
+            path = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            args = SimpleNamespace(session=None, tool="agy", apply=path)
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(mu.run_meta(args, [session]), 0)
+            return err.getvalue()
+
+        self.assertNotIn("[hint]", run_on("2026-12-19-small.md", small))
+        err_big = run_on("2026-12-19-big.md", big)
+        self.assertIn("[hint]", err_big)
+        self.assertIn("2026-12-19-big/", err_big)
+        # Child under a topic folder with a sibling main doc should not warn.
+        self.assertNotIn("[hint]", run_on("2026-12-19-big/child.md", big))
+        # Archived doc should not warn.
+        self.assertNotIn("[hint]", run_on("_archive/2026-12-19-old.md", big))
+
 
 class Save(unittest.TestCase):
     def test_keeps_rows_whose_transcript_is_gone(self):

@@ -17,5 +17,6 @@ confirmed that specific document**.
    useful.
 5. Run `archive REF --reason "..." [--superseded-by REF2]` without `--yes` first and show the preview. It lists
    other documents that mention the file name; those links break after the move. `--update-links` rewrites only
-   full-path references (`docs/sessions/<name>`). Then ask for confirmation and run again with `--yes`.
+   absolute references under the configured session directory and legacy `docs/sessions/<name>` links.
+   Then ask for confirmation and run again with `--yes`.
 6. Every archive needs a reason, recorded in `_archive/manifest.json`.

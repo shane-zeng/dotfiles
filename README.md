@@ -31,7 +31,7 @@ To update the terminal pin, review the fork changes, update the pin in `bootstra
 ## Agent Instructions
 
 - `global-AGENTS.md` is shared personal guidance linked to `~/.claude/CLAUDE.md`. The root `AGENTS.md` applies to this repository.
-- `codex-global-AGENTS.md` and `agy-global-AGENTS.md` are linked to `~/.codex/AGENTS.md` and `~/.gemini/AGENTS.md`, respectively. Codex uses `$CODEX_HOME` when set. Both entry points use the installed symlink to locate the shared guidance and commit guide.
+- `codex-global-AGENTS.md` and `agy-global-AGENTS.md` are linked to `~/.codex/AGENTS.md` and `~/.gemini/AGENTS.md`, respectively. Codex uses `$CODEX_HOME` when set. Each agent reads `global-AGENTS.md` and `global-git-commit-instructions.md` directly from symlinks in its configuration directory.
 - `claude/commands/commit.md` is Claude Code’s command entry point to the shared commit guide. The installer links `session-docs`, `general-code-review`, `pr-review-judge`, and `gws-workspace` under both `~/.agents/skills/` and `~/.gemini/config/skills/`. See [Antigravity customization discovery](https://antigravity.google/docs/customization-discovery/).
 - The installer reports conflicts before installing and leaves existing app settings intact. Review any conflicting paths before rerunning it.
 

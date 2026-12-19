@@ -512,6 +512,7 @@ def save_rows(sessions, out):
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
 RE_META_LINE = re.compile(r"^\s*(?:[-*]|>)\s*\**[^:：*\n]{1,12}?\**\s*[:：]")
 RE_OWN_META = re.compile(r"^\s*(?:[-*]|>)\s*\**(?:模型|推理強度)\**\s*[:：]")
+BLOAT_THRESHOLD_BYTES = 30 * 1024
 
 
 def pick_session(sessions, session_id, tool, cwd):
@@ -575,6 +576,25 @@ def apply_meta(path, new_lines):
     return True
 
 
+def warn_if_bloated(path):
+    """Warn on stderr when an active main session document reaches the split threshold."""
+    p = Path(path).resolve()
+    if "_archive" in p.parts:
+        return
+    if (p.parent.parent / f"{p.parent.name}.md").is_file():
+        return
+    try:
+        size = p.stat().st_size
+    except OSError:
+        return
+    if size >= BLOAT_THRESHOLD_BYTES:
+        print(
+            f"[hint] 主文件 {p.name} 已達 {size / 1024:.1f} KB（≥ 30 KB），"
+            f"可考慮將舊輪次或查閱型內容抽至同名子資料夾 {p.stem}/",
+            file=sys.stderr,
+        )
+
+
 def run_meta(args, sessions):
     session_id = args.session or next(
         (os.environ[var] for tool, var in SESSION_ENV.items() if args.tool in (tool, "all") and os.environ.get(var)),
@@ -594,6 +614,7 @@ def run_meta(args, sessions):
     if args.apply:
         changed = apply_meta(args.apply, lines)
         print(f"{args.apply}: {'updated' if changed else 'unchanged'}")
+        warn_if_bloated(args.apply)
     print("\n".join(lines))
     return 0
 

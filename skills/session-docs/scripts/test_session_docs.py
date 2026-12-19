@@ -72,7 +72,11 @@ class SessionDocsTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self.state = self.root / ".test-state"
         self.addCleanup(self._tmp.cleanup)
+        state_patch = patch.dict(os.environ, {sd.ENV_STATE_DIR: str(self.state)})
+        state_patch.start()
+        self.addCleanup(state_patch.stop)
         self.write("2026-11-19-pr4321-theme-toggle-split.md", DOC_PR)
         self.write("2026-11-18-DEMO-23456-export-preview-flows.md", DOC_EXPORT)
         self.write("2026-04-23-impl-plan.md", DOC_OLD_PLAN)
@@ -436,6 +440,240 @@ class SessionDocsTest(unittest.TestCase):
             self.assertEqual(code, 2, msg=name)
             self.assertIn("不可封存", err)
             self.assertTrue((self.root / name).is_file())
+
+    def test_build_warns_only_for_incrementally_updated_bloated_main_docs(self):
+        big = "# Big\n\n- 日期：2026-12-19\n\n" + ("x" * sd.BLOAT_THRESHOLD_BYTES) + "\n"
+        self.write("2026-12-01-old-big.md", big)
+        # Initial build (no cached index) must not spam hints for pre-existing large docs.
+        code, _, err = self.cli("build")
+        self.assertEqual(code, 0)
+        self.assertNotIn("[hint]", err)
+        # Force rebuild must also stay quiet.
+        code, _, err = self.cli("build", "--force")
+        self.assertEqual(code, 0)
+        self.assertNotIn("[hint]", err)
+        # Incrementally adding a large main doc warns once, without re-warning old-big.
+        self.write("2026-12-19-new-big.md", big)
+        self.write("2026-12-19-new-big/child.md", big)
+        self.write("_archive/2026-12-19-arch-big.md", big)
+        code, _, err = self.cli("build")
+        self.assertEqual(code, 0)
+        self.assertIn("2026-12-19-new-big.md", err)
+        self.assertNotIn("2026-12-01-old-big.md", err)
+        self.assertNotIn("child.md", err)
+        self.assertNotIn("arch-big.md", err)
+        # Next build with no edits does not repeat the hint.
+        code, _, err = self.cli("build")
+        self.assertEqual(code, 0)
+        self.assertNotIn("[hint]", err)
+
+    def test_keywords_metadata_parsed_and_ranked_between_filename_and_title(self):
+        self.write(
+            "2026-12-10-title-only.md",
+            "# cleanup 紀錄\n\n- 日期：2026-12-10\n\n## 內容\n\n一般標題。\n",
+        )
+        self.write(
+            "2026-12-09-disk-maintenance.md",
+            "# 磁碟維護紀錄\n\n- 日期：2026-12-09\n- 關鍵字：暫存檔清理、temp cleanup, disk space；temp cleanup\n\n## 內容\n\n細節。\n",
+        )
+        code, out, _ = self.cli("find", "cleanup", "--json")
+        self.assertEqual(code, 0)
+        results = json.loads(out)["results"]
+        self.assertEqual(results[0]["name"], "2026-12-09-disk-maintenance.md")
+        self.assertEqual(results[0]["match"], ["keyword"])
+        self.assertEqual(results[0]["keywords"], ["disk space", "temp cleanup", "暫存檔清理"])
+        self.assertEqual(results[1]["name"], "2026-12-10-title-only.md")
+        self.assertEqual(results[1]["match"], ["title"])
+
+        # Schema v3 cache automatically upgrades to v4 and populates keywords.
+        index_path = self.root / sd.INDEX_NAME
+        legacy = json.loads(index_path.read_text(encoding="utf-8"))
+        legacy["version"] = 3
+        for d in legacy["docs"]:
+            d.pop("keywords", None)
+        index_path.write_text(json.dumps(legacy), encoding="utf-8")
+        code, out, _ = self.cli("find", "暫存檔清理", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["results"][0]["name"], "2026-12-09-disk-maintenance.md")
+        self.assertEqual(sd.load_index(self.root)["version"], sd.SCHEMA_VERSION)
+
+    def test_include_spec_search_outline_read_and_archive_protection(self):
+        # Place sessions/ and spec/ as siblings inside a temporary docs/ parent.
+        parent = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(parent, ignore_errors=True))
+        sessions = parent / "sessions"
+        spec = parent / "spec"
+        (sessions / "2026-12-01-note.md").parent.mkdir(parents=True)
+        (sessions / "2026-12-01-note.md").write_text("# Session Note\n\n- 日期：2026-12-01\n", encoding="utf-8")
+        (spec / "storage-migration").mkdir(parents=True)
+        (spec / "redis-sentinel-architecture.md").write_text(
+            "# Redis Sentinel Architecture\n\n## Topology\n\nMaster and replica.\n", encoding="utf-8",
+        )
+        (spec / "storage-migration" / "database.md").write_text(
+            "# Storage Migration Database\n\n- 關鍵字：file-migration\n\n## Schema\n\nColumns.\n", encoding="utf-8",
+        )
+
+        # Default find excludes spec.
+        code, _, _ = run_cli("--dir", str(sessions), "find", "Sentinel")
+        self.assertEqual(code, 1)
+
+        # Nested specs are indexed without a corresponding main document.
+        code, out, _ = run_cli("--dir", str(sessions), "find", "Sentinel", "--include-spec")
+        self.assertEqual(code, 0, out)
+        self.assertIn("[spec]", out)
+        self.assertIn("spec/redis-sentinel-architecture.md", out)
+        code, out, _ = run_cli("--dir", str(sessions), "find", "file-migration", "--include-spec", "--json")
+        self.assertEqual(code, 0, out)
+        res = json.loads(out)["results"][0]
+        self.assertEqual(res["source"], "spec")
+        self.assertTrue(res["path"].endswith("storage-migration/database.md"))
+
+        # outline and read work via absolute path, spec/ prefix, and --include-spec query.
+        code, out, _ = run_cli("--dir", str(sessions), "outline", res["path"])
+        self.assertEqual(code, 0)
+        self.assertIn("## Schema", out)
+        code, out, _ = run_cli("--dir", str(sessions), "read", "spec/storage-migration/database.md", "--section", "Schema")
+        self.assertEqual(code, 0)
+        self.assertIn("Columns.", out)
+        self.assertIn("<!-- spec/storage-migration/database.md", out)
+        code, out, _ = run_cli("--dir", str(sessions), "read", "Sentinel", "--include-spec")
+        self.assertEqual(code, 0)
+        self.assertIn("Master and replica.", out)
+
+        # archive and archive-candidates must never touch spec files.
+        code, out, _ = run_cli("--dir", str(sessions), "archive-candidates", "--json")
+        self.assertEqual(code, 0)
+        self.assertFalse(any("redis" in c["path"] or "database" in c["path"] for c in json.loads(out)))
+        for bad_ref in ("spec/redis-sentinel-architecture.md", str(spec / "redis-sentinel-architecture.md")):
+            code, _, err = run_cli("--dir", str(sessions), "archive", bad_ref, "--reason", "r", "--yes")
+            self.assertEqual(code, 2)
+            self.assertIn("不可封存", err)
+
+    def test_personal_layout_through_legacy_workspace_symlink(self):
+        sessions = self.root / "agent-sessions" / "sessions"
+        spec = sessions.parent / "spec"
+        sessions.mkdir(parents=True)
+        spec.mkdir()
+        (spec / "design.md").write_text("# Shared topology\n", encoding="utf-8")
+        legacy = self.root / "copilot" / "docs"
+        legacy.parent.mkdir()
+        legacy.symlink_to(sessions.parent, target_is_directory=True)
+        code, out, _ = run_cli("--dir", str(legacy / "sessions"), "find", "topology", "--include-spec")
+        self.assertEqual(code, 0)
+        self.assertIn("spec/design.md", out)
+
+    def test_archive_personal_paths_and_respect_spec_override(self):
+        sessions = self.root / "agent-sessions" / "sessions"
+        spec = self.root / "custom-specs"
+        (sessions / "spec").mkdir(parents=True)
+        spec.mkdir()
+        (spec / "design.md").write_text("# Shared topology\n", encoding="utf-8")
+        (sessions / "spec.md").write_text("# Session notes\n", encoding="utf-8")
+        child = sessions / "spec" / "design.md"
+        child.write_text("# Session draft\n", encoding="utf-8")
+        referrer = sessions / "reference.md"
+        referrer.write_text(f"# Reference\n\n[{child.name}]({child})\n", encoding="utf-8")
+        save_script = sessions / "save-note.sh"
+        save_script.write_text(f"tee '{sessions / 'spec.md'}'\n", encoding="utf-8")
+        flags = ("--dir", str(sessions), "--spec-dir", str(spec))
+
+        code, out, _ = run_cli(*flags, "archive-candidates", "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("save-note.sh", {item["path"] for item in json.loads(out)})
+        self.assertEqual(sd.load_index(sessions)["spec_dir"], str(spec.resolve()))
+        code, _, err = run_cli(*flags, "archive", "spec/design.md", "--reason", "r", "--yes")
+        self.assertEqual(code, 2)
+        self.assertIn("不可封存", err)
+        code, _, err = run_cli(*flags, "archive", str(child), "--reason", "r", "--yes", "--update-links")
+        self.assertEqual(code, 0, err)
+        archived = sessions / "_archive" / "spec" / "design.md"
+        self.assertTrue(archived.is_file())
+        self.assertIn(str(archived), referrer.read_text(encoding="utf-8"))
+        self.assertTrue((spec / "design.md").is_file())
+        self.assertEqual(sd.load_index(sessions)["spec_dir"], str(spec.resolve()))
+
+    # ---- spec-hint (Rule of Two)
+    def test_rule_of_two_read_history_anti_false_positive_and_dismiss_flow(self):
+        today = sd.date.today()
+        recent_date = today.isoformat()
+        old_date = (today.replace(year=today.year - 1) if today.month == 1 and today.day < 20 else sd.date.fromordinal(today.toordinal() - 20)).isoformat()
+        self.write(f"{recent_date}-fresh-wip.md", f"# 新建草稿\n\n- 日期：{recent_date}\n- 狀態：進行中\n\n內容。\n")
+        self.write(f"{recent_date}-review-pending.md", f"# 盤點完成待決定\n\n- 日期：{recent_date}\n- 狀態：已完成盤點，待決定項目\n\n內容。\n")
+        self.write(f"{old_date}-mature-topic.md", f"# 成熟設計\n\n- 日期：{old_date}\n\n## 內容\n\n正文。\n")
+
+        ctx_a = {"cwd": "/work/repo", "branch": "feature/DEMO-100", "jira": "DEMO-100"}
+        ctx_b = {"cwd": "/work/repo", "branch": "feature/DEMO-200", "jira": "DEMO-200"}
+
+        # Fresh WIP doc (and "已完成...待決定") must NOT trigger even when switching context.
+        with patch.object(sd, "current_read_context", return_value=ctx_a):
+            self.assertEqual(self.cli("read", f"{recent_date}-fresh-wip.md")[0], 0)
+            self.assertEqual(self.cli("read", f"{recent_date}-review-pending.md")[0], 0)
+        with patch.object(sd, "current_read_context", return_value=ctx_b):
+            _, _, err1 = self.cli("read", f"{recent_date}-fresh-wip.md")
+            _, _, err2 = self.cli("read", f"{recent_date}-review-pending.md")
+            self.assertNotIn("[hint]", err1)
+            self.assertNotIn("[hint]", err2)
+
+        # Same branch repeated read on mature doc must NOT trigger (anti-false-positive).
+        with patch.object(sd, "current_read_context", return_value=ctx_a):
+            self.assertNotIn("[hint]", self.cli("read", f"{old_date}-mature-topic.md")[2])
+            self.assertNotIn("[hint]", self.cli("read", f"{old_date}-mature-topic.md")[2])
+
+        # Switching task/Jira on mature doc triggers [hint] on stderr while stdout stays clean.
+        with patch.object(sd, "current_read_context", return_value=ctx_b):
+            code, out, err = self.cli("read", f"{old_date}-mature-topic.md")
+            self.assertEqual(code, 0)
+            self.assertIn("正文。", out)
+            self.assertNotIn("[hint]", out)
+            self.assertIn("[hint]", err)
+            self.assertIn("DEMO-100 → DEMO-200", err)
+
+        # Dismiss suppresses future hints; reset re-enables them.
+        self.assertEqual(self.cli("spec-hint", "dismiss", f"{old_date}-mature-topic.md")[0], 0)
+        with patch.object(sd, "current_read_context", return_value=ctx_a):
+            self.assertNotIn("[hint]", self.cli("read", f"{old_date}-mature-topic.md")[2])
+        self.assertEqual(self.cli("spec-hint", "reset", f"{old_date}-mature-topic.md")[0], 0)
+        with patch.object(sd, "current_read_context", return_value=ctx_a):
+            self.assertIn("[hint]", self.cli("read", f"{old_date}-mature-topic.md")[2])
+
+        # Promoted suppresses hints and appears in list --json.
+        self.assertEqual(
+            self.cli("spec-hint", "promoted", f"{old_date}-mature-topic.md", "--spec", "docs/spec/mature.md")[0], 0,
+        )
+        code, out, _ = self.cli("spec-hint", "list", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["entries"][f"{old_date}-mature-topic.md"]["status"], "promoted")
+        self.assertEqual(data["entries"][f"{old_date}-mature-topic.md"]["spec"], "docs/spec/mature.md")
+
+    def test_rule_of_two_cross_doc_references_and_readonly_state_graceful(self):
+        old_date = sd.date.fromordinal(sd.date.today().toordinal() - 30).isoformat()
+        target = f"{old_date}-shared-design.md"
+        self.write(target, f"# 共用設計\n\n- 日期：{old_date}\n- Jira：DEMO-100\n\n正文。\n")
+        self.write("2026-12-01-task1.md", f"# 任務 1\n\n- Jira：DEMO-201\n\n參考 {target}。\n")
+        self.write("2026-12-02-task2.md", f"# 任務 2\n\n- Jira：DEMO-202\n\n參考 {target}。\n")
+
+        # Empty local read history: cross-doc references from 2 distinct Jira tasks still trigger [hint].
+        code, out, err = self.cli("read", target, "--no-track")
+        self.assertEqual(code, 0)
+        self.assertIn("正文。", out)
+        self.assertIn("[hint]", err)
+        self.assertIn("2 份不同任務文件引用", err)
+        self.assertFalse((self.state / sd.READ_HISTORY_NAME).exists())
+
+        # spec-hint list surfaces the cross-ref candidate.
+        code, out, _ = self.cli("spec-hint", "list", "--json")
+        self.assertEqual(code, 0)
+        paths = [c["path"] for c in json.loads(out)["cross_ref_candidates"]]
+        self.assertIn(target, paths)
+
+        # Read-only / unwritable state path must never break `read`.
+        bad_state = self.root / "not-a-dir"
+        bad_state.write_text("file", encoding="utf-8")
+        with patch.dict(os.environ, {sd.ENV_STATE_DIR: str(bad_state)}):
+            code, out, _ = self.cli("read", target)
+            self.assertEqual(code, 0)
+            self.assertIn("正文。", out)
 
 
 if __name__ == "__main__":

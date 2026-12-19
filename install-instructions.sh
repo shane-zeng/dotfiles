@@ -75,6 +75,10 @@ check_role() {
 failed=0
 check_link "$repo_dir/codex-global-AGENTS.md" "$codex_dir/AGENTS.md" || failed=1
 check_link "$repo_dir/agy-global-AGENTS.md" "$agy_dir/AGENTS.md" || failed=1
+for instructions in global-AGENTS.md global-git-commit-instructions.md; do
+    check_link "$repo_dir/$instructions" "$codex_dir/$instructions" || failed=1
+    check_link "$repo_dir/$instructions" "$agy_dir/$instructions" || failed=1
+done
 check_link "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md" || failed=1
 check_link "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md" || failed=1
 for skill in session-docs general-code-review pr-review-judge gws-workspace; do
@@ -99,6 +103,10 @@ fi
 
 link_path "$repo_dir/codex-global-AGENTS.md" "$codex_dir/AGENTS.md"
 link_path "$repo_dir/agy-global-AGENTS.md" "$agy_dir/AGENTS.md"
+for instructions in global-AGENTS.md global-git-commit-instructions.md; do
+    link_path "$repo_dir/$instructions" "$codex_dir/$instructions"
+    link_path "$repo_dir/$instructions" "$agy_dir/$instructions"
+done
 link_path "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md"
 link_path "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md"
 for skill in session-docs general-code-review pr-review-judge gws-workspace; do

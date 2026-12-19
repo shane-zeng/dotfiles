@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Index, search and read the user's saved session documents.
 
-Session documents are Markdown files saved under docs/sessions. This tool keeps a
+Session documents are Markdown files saved in the configured directory. This tool keeps a
 derived index (index.json) next to them so a request such as "read session
 DEMO-12345" can be answered without the user pasting a path.
 
@@ -10,10 +10,11 @@ respect to the documents; `find`, `outline`, `read` and `archive-candidates`
 only refresh the derived index.
 
 Commands:
-  build                      rebuild or refresh the index
-  find QUERY...              locate documents (Jira key, PR number, date, title, alias, body)
+  build                      rebuild or refresh the index (warns on newly bloated >= 30 KB main docs)
+  find QUERY...              locate documents (Jira, PR, date, title, keyword, alias, body; --include-spec)
   outline REF                list the headings of a document with line ranges
-  read REF [--section S]     print a whole document or only one section
+  read REF [--section S]     print a whole document or only one section (tracks Rule-of-Two hints)
+  spec-hint ACTION [REF]     list, dismiss, mark promoted, or reset Rule-of-Two spec reminders
   archive-candidates         propose documents that look archivable (never moves anything)
   archive REF --reason R     move a document into _archive/ (dry-run unless --yes)
 
@@ -25,6 +26,7 @@ Exit codes: 0 ok, 1 nothing found, 2 usage or environment error, 3 ambiguous.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -33,20 +35,30 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 ENV_DIR = "SESSION_DOCS_DIR"
+ENV_SPEC_DIR = "SESSION_DOCS_SPEC_DIR"
+ENV_STATE_DIR = "SESSION_DOCS_STATE_DIR"
 ENV_REPO_PREFIXES = "SESSION_DOCS_REPO_PREFIXES"
 INDEX_NAME = "index.json"
 ALIASES_NAME = "index.aliases.json"
 CONFIG_NAME = "index.config.json"
 ARCHIVE_DIR = "_archive"
+SPEC_PREFIX = "spec/"
 MANIFEST_NAME = "manifest.json"
-SCHEMA_VERSION = 3
+READ_HISTORY_NAME = "read-history.jsonl"
+SPEC_HINTS_NAME = "spec-hints.json"
+SCHEMA_VERSION = 4
 HEADER_LINES = 40
 BODY_PREVIEW = 110
+BLOAT_THRESHOLD_BYTES = 30 * 1024
+MATURE_DOC_DAYS = 14
+CONTEXT_GAP_DAYS = 7
+DEFAULT_BRANCHES = {"main", "master", "develop", "dev", "HEAD"}
+_UNSET = object()
 
 # Upper-case prefixes that look like Jira keys but are not (SHA-256, ISO-8601, ...).
 JIRA_BLOCKLIST = {
@@ -73,6 +85,8 @@ RE_MD_REF = re.compile(r"([A-Za-z0-9_\-.一-鿿]+\.md)\b")
 RE_QUERY_PR = re.compile(r"(?:\bpr[\s_-]*#?|#)\s*(\d{3,5})\b", re.I)
 RE_QUERY_JIRA = re.compile(r"\b([A-Za-z]{2,6})[\s_-]*(\d{3,6})\b")
 RE_QUERY_DATE = re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?)\b")
+RE_FINISHED_STATUS = re.compile(r"已完成|已上線|已合併|已結案|已結束|\bdone\b|\bmerged\b|\bclosed\b", re.I)
+RE_ACTIVE_STATUS = re.compile(r"進行中|待決定|待處理|待確認|待實作|草稿|in progress|\bwip\b|\bopen\b|\btodo\b", re.I)
 
 
 # --------------------------------------------------------------------------- paths
@@ -85,6 +99,38 @@ def docs_root(arg_dir: Optional[str]) -> Path:
     if not root.is_dir():
         die(f"sessions directory not found: {root} (use --dir or set {ENV_DIR})", 2)
     return root
+
+
+def spec_root_for(root: Path, arg_spec_dir: Optional[str] = None) -> Optional[Path]:
+    """Locate specs: --spec-dir > $SESSION_DOCS_SPEC_DIR > sibling spec/."""
+    if arg_spec_dir is not None:
+        spec = Path(arg_spec_dir).expanduser()
+        if not spec.is_dir():
+            die(f"spec directory not found: {spec}", 2)
+        return spec
+    if ENV_SPEC_DIR in os.environ:
+        env_val = os.environ[ENV_SPEC_DIR].strip()
+        if not env_val:
+            return None
+        spec = Path(env_val).expanduser()
+        return spec if spec.is_dir() else None
+    sibling = root.resolve().parent / "spec"
+    return sibling if sibling.is_dir() and not sibling.is_symlink() else None
+
+
+def doc_file(root: Path, spec_root: Optional[Path], doc: Dict[str, Any]) -> Path:
+    if doc.get("source") == "spec":
+        if spec_root is None:
+            die(f"spec directory is unavailable for {doc['path']}", 2)
+        return spec_root / doc["path"]
+    return root / doc["path"]
+
+
+def is_path_within(path: Path, parent: Path) -> Optional[str]:
+    try:
+        return path.resolve().relative_to(parent.resolve()).as_posix()
+    except ValueError:
+        return None
 
 
 def die(message: str, code: int = 2) -> None:
@@ -108,6 +154,23 @@ def list_docs(root: Path) -> List[str]:
                 if (base / main).is_file() or (root / main).is_file():
                     found.extend(str(p.relative_to(root)) for p in path.glob("*.md")
                                  if not p.name.startswith(".") and p.is_file() and not p.is_symlink())
+    return sorted(found)
+
+
+def list_spec_docs(spec_root: Path) -> List[str]:
+    """Recursively list Markdown specs, skipping dotfiles and symlinks."""
+    found: List[str] = []
+
+    def walk(directory: Path) -> None:
+        for path in directory.iterdir():
+            if path.name.startswith(".") or path.is_symlink():
+                continue
+            if path.is_dir():
+                walk(path)
+            elif path.is_file() and path.suffix == ".md":
+                found.append(path.relative_to(spec_root).as_posix())
+
+    walk(spec_root)
     return sorted(found)
 
 
@@ -227,6 +290,11 @@ def parse_text(rel: str, text: str, repo_pattern: Optional[re.Pattern[str]] = No
     # 說明: when the document is worth reading; 主文件: the parent of a split-off document.
     note = meta.get("說明") or meta.get("note") or meta.get("Note") or ""
     parent = meta.get("主文件") or ""
+    raw_keywords = meta.get("關鍵字") or meta.get("keywords") or meta.get("Keywords") or ""
+    keywords = sorted({
+        part for part in (clean_inline(item) for item in re.split(r"[,，、;；]+", raw_keywords))
+        if part
+    })
 
     return {
         "path": rel,
@@ -239,6 +307,7 @@ def parse_text(rel: str, text: str, repo_pattern: Optional[re.Pattern[str]] = No
         "status": status[:160],
         "note": clean_inline(note)[:200],
         "parent": clean_inline(parent)[:160],
+        "keywords": keywords,
         "jira": jira_keys(scan),
         "jira_mentions": jira_keys(text)[:30],
         "prs": [{"number": n, "repo": r} for n, r in sorted(prs.items())],
@@ -327,7 +396,7 @@ def configured_repo_prefixes(root: Path) -> List[str]:
     """Repository name prefixes: the environment variable when it is set (even empty), else index.config.json.
 
     The config file lives with the documents so every agent indexes them the same way; an agent that saw a
-    different prefix list would reparse every document and rewrite the tracked index. A malformed file is
+    different prefix list would reparse every document and produce different index results. A malformed file is
     an error rather than "no prefixes" for the same reason.
     """
     if ENV_REPO_PREFIXES in os.environ:
@@ -346,7 +415,16 @@ def configured_repo_prefixes(root: Path) -> List[str]:
     return sorted({prefix.strip().lower() for prefix in configured if prefix.strip()})
 
 
-def refresh(root: Path, write: bool = True, force: bool = False) -> Dict[str, Any]:
+def refresh(
+    root: Path,
+    write: bool = True,
+    force: bool = False,
+    warn_bloated: bool = False,
+    spec_root: Any = _UNSET,
+) -> Dict[str, Any]:
+    if spec_root is _UNSET:
+        spec_root = spec_root_for(root)
+    spec_dir_str = str(spec_root.resolve()) if spec_root else ""
     repo_prefixes = configured_repo_prefixes(root)
     repo_pattern = None
     if repo_prefixes:
@@ -354,11 +432,16 @@ def refresh(root: Path, write: bool = True, force: bool = False) -> Dict[str, An
         repo_pattern = re.compile(rf"\b(?:{alternatives})-[a-z0-9]+(?:-[a-z0-9]+)*\b")
     cached_index = load_index(root)
     previous = {}
+    previous_spec = {}
     if cached_index.get("repo_prefixes") == repo_prefixes:
         previous = {d["path"]: d for d in cached_index.get("docs", [])}
+        if cached_index.get("spec_dir") == spec_dir_str:
+            previous_spec = {d["path"]: d for d in cached_index.get("spec_docs", [])}
+    incremental = bool(previous) and not force
     aliases = read_json(root / ALIASES_NAME, {})
     manifest = load_manifest(root)
     docs: List[Dict[str, Any]] = []
+    updated_paths: set[str] = set()
     for rel in list_docs(root):
         data = (root / rel).read_bytes()
         sha = hashlib.sha1(data).hexdigest()
@@ -370,9 +453,32 @@ def refresh(root: Path, write: bool = True, force: bool = False) -> Dict[str, An
             doc["sha1"], doc["size"] = sha, len(data)
             if not doc["date"]:
                 doc["date"], doc["date_source"] = fallback_date(root, rel)
+            if incremental:
+                updated_paths.add(rel)
+        doc["source"] = "session"
         docs.append(doc)
 
-    names = {d["name"] for d in docs}
+    spec_docs: List[Dict[str, Any]] = []
+    if spec_root is not None:
+        for rel in list_spec_docs(spec_root):
+            data = (spec_root / rel).read_bytes()
+            sha = hashlib.sha1(data).hexdigest()
+            cached = previous_spec.get(rel)
+            if cached and cached.get("sha1") == sha and not force:
+                doc = dict(cached)
+            else:
+                doc = parse_text(rel, data.decode("utf-8", errors="replace"), repo_pattern)
+                doc["sha1"], doc["size"] = sha, len(data)
+                if not doc["date"]:
+                    doc["date"], doc["date_source"] = fallback_date(spec_root, rel)
+            doc["source"] = "spec"
+            doc["archived"] = False
+            doc["archive"] = None
+            doc["is_child"] = False
+            doc["children"] = []
+            spec_docs.append(doc)
+
+    names = {d["name"] for d in docs} | {d["name"] for d in spec_docs}
     children: Dict[str, List[str]] = {}
     for doc in docs:
         doc["links"] = sorted(r for r in doc.get("md_refs", []) if r in names and r != doc["name"])
@@ -386,10 +492,28 @@ def refresh(root: Path, write: bool = True, force: bool = False) -> Dict[str, An
             children.setdefault(f"{folder}.md", []).append(doc["name"])
     for doc in docs:
         doc["children"] = children.get(doc["path"], [])
+    for doc in spec_docs:
+        doc["links"] = sorted(r for r in doc.get("md_refs", []) if r in names and r != doc["name"])
+        doc["aliases"] = aliases_for(doc, aliases) if isinstance(aliases, dict) else []
 
-    index = {"version": SCHEMA_VERSION, "repo_prefixes": repo_prefixes, "docs": docs}
+    index = {
+        "version": SCHEMA_VERSION,
+        "repo_prefixes": repo_prefixes,
+        "spec_dir": spec_dir_str,
+        "docs": docs,
+        "spec_docs": spec_docs,
+    }
     if write:
         write_json_if_changed(root / INDEX_NAME, index)
+    if warn_bloated and updated_paths:
+        for doc in docs:
+            if (doc["path"] in updated_paths and not doc["archived"] and not doc["is_child"]
+                    and doc["size"] >= BLOAT_THRESHOLD_BYTES):
+                print(
+                    f"[hint] 主文件 {doc['name']} 已達 {doc['size'] / 1024:.1f} KB（≥ 30 KB），"
+                    f"可考慮將舊輪次或查閱型內容抽至同名子資料夾 {Path(doc['name']).stem}/",
+                    file=sys.stderr,
+                )
     return index
 
 
@@ -463,6 +587,7 @@ def score_doc(doc: Dict[str, Any], pq: ParsedQuery) -> Tuple[int, int, int, List
     title = doc["title"].casefold()
     summary = doc["summary"].casefold()
     aliases = [a.casefold() for a in doc.get("aliases", [])]
+    keywords = [k.casefold() for k in doc.get("keywords", [])]
     headings = [h["title"].casefold() for h in doc["headings"]]
     for w in pq.words:
         need += 1
@@ -470,6 +595,7 @@ def score_doc(doc: Dict[str, Any], pq: ParsedQuery) -> Tuple[int, int, int, List
         for points, name, matched in (
             (25, "alias", any(w in a for a in aliases)),
             (20, "filename", w in stem),
+            (18, "keyword", any(w in k for k in keywords)),
             (15, "title", w in title),
             (10, "repo", any(w in r for r in doc["repos"])),
             (8, "heading", any(w in h for h in headings)),
@@ -502,13 +628,18 @@ def search_index(docs: List[Dict[str, Any]], pq: ParsedQuery) -> List[Dict[str, 
     return sorted(strict or results, key=sort_key)
 
 
-def search_body(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery) -> List[Dict[str, Any]]:
+def search_body(
+    root: Path,
+    docs: List[Dict[str, Any]],
+    pq: ParsedQuery,
+    spec_root: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
     tokens = pq.raw
     if not tokens:
         return []
     results = []
     for doc in docs:
-        text = (root / doc["path"]).read_text(encoding="utf-8", errors="replace")
+        text = doc_file(root, spec_root, doc).read_text(encoding="utf-8", errors="replace")
         lowered = text.casefold()
         if not all(t in lowered for t in tokens):
             continue
@@ -524,18 +655,23 @@ def search_body(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery) -> List
     return sorted(results, key=sort_key)
 
 
-def _search_pool(root: Path, pool: List[Dict[str, Any]], pq: ParsedQuery) -> List[Dict[str, Any]]:
+def _search_pool(
+    root: Path,
+    pool: List[Dict[str, Any]],
+    pq: ParsedQuery,
+    spec_root: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
     index_results = search_index(pool, pq)
     if any(r["hits"] == r["need"] for r in index_results):
         return index_results
-    body_results = search_body(root, pool, pq)
+    body_results = search_body(root, pool, pq, spec_root=spec_root)
     if not body_results:
         return index_results
-    by_path = {r["doc"]["path"]: dict(r) for r in index_results}
+    by_key = {(r["doc"].get("source", "session"), r["doc"]["path"]): dict(r) for r in index_results}
     merged: List[Dict[str, Any]] = []
     for body in body_results:
-        path = body["doc"]["path"]
-        idx = by_path.pop(path, None)
+        key = (body["doc"].get("source", "session"), body["doc"]["path"])
+        idx = by_key.pop(key, None)
         if idx:
             why = list(idx["why"])
             if "body" not in why:
@@ -549,23 +685,31 @@ def _search_pool(root: Path, pool: List[Dict[str, Any]], pq: ParsedQuery) -> Lis
         else:
             merged.append(body)
     full = sorted(merged, key=sort_key)
-    partial = sorted(by_path.values(), key=sort_key)
+    partial = sorted(by_key.values(), key=sort_key)
     return full + partial
 
 
-def run_search(root: Path, docs: List[Dict[str, Any]], pq: ParsedQuery, args: Any) -> Tuple[List[Dict[str, Any]], str]:
+def run_search(
+    root: Path,
+    docs: List[Dict[str, Any]],
+    pq: ParsedQuery,
+    args: Any,
+    spec_docs: Optional[List[Dict[str, Any]]] = None,
+    spec_root: Optional[Path] = None,
+) -> Tuple[List[Dict[str, Any]], str]:
     live = [d for d in docs if not d["archived"]]
     archived = [d for d in docs if d["archived"]]
+    extra_spec = list(spec_docs or []) if getattr(args, "include_spec", False) else []
     if args.archived_only:
         pool, fallback = archived, []
     elif args.include_archived:
-        pool, fallback = docs, []
+        pool, fallback = docs + extra_spec, []
     else:
-        pool, fallback = live, archived
-    results = _search_pool(root, pool, pq)
+        pool, fallback = live + extra_spec, archived
+    results = _search_pool(root, pool, pq, spec_root=spec_root)
     note = ""
     if not results and fallback:
-        results = _search_pool(root, fallback, pq)
+        results = _search_pool(root, fallback, pq, spec_root=spec_root)
         if results:
             note = "沒有在現行文件找到，以下結果來自封存（_archive）"
     return results, note
@@ -579,12 +723,14 @@ def human_size(size: Optional[int]) -> str:
     return f"{size / 1024:.1f} KB" if size >= 1024 else f"{size} B"
 
 
-def describe(item: Dict[str, Any], root: Path, position: int) -> str:
+def describe(item: Dict[str, Any], root: Path, position: int, spec_root: Optional[Path] = None) -> str:
     doc = item["doc"]
+    is_spec = doc.get("source") == "spec"
     tags = list(doc["jira"]) + [f"PR#{p['number']}" for p in doc["prs"]]
-    flag = "  [archived]" if doc["archived"] else ""
+    flag = "  [spec]" if is_spec else ("  [archived]" if doc["archived"] else "")
     size = human_size(doc.get("size"))
-    lines = [f"{position}. {doc['date'] or '????-??-??'}  {doc['path'] if doc.get('is_child') else doc['name']}{flag}" + (f"  ({size})" if size else ""),
+    display = f"{SPEC_PREFIX}{doc['path']}" if is_spec else (doc["path"] if doc.get("is_child") else doc["name"])
+    lines = [f"{position}. {doc['date'] or '????-??-??'}  {display}{flag}" + (f"  ({size})" if size else ""),
              f"   {doc['title']}"]
     detail = " · ".join(x for x in (" ".join(tags[:6]), ("repos " + ", ".join(doc["repos"][:3])) if doc["repos"] else "",
                                     "比對: " + ", ".join(item["why"])) if x)
@@ -602,27 +748,46 @@ def describe(item: Dict[str, Any], root: Path, position: int) -> str:
     if doc["archived"] and doc.get("archive") and doc["archive"].get("reason"):
         extra = f"（取代者: {doc['archive']['superseded_by']}）" if doc["archive"].get("superseded_by") else ""
         lines.append(f"   封存原因: {doc['archive']['reason']}{extra}")
-    lines.append(f"   {root / doc['path']}")
+    lines.append(f"   {doc_file(root, spec_root, doc)}")
     return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------- resolve / read
 
-def resolve_ref(root: Path, docs: List[Dict[str, Any]], ref: str) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+def resolve_ref(
+    root: Path,
+    docs: List[Dict[str, Any]],
+    ref: str,
+    spec_docs: Optional[List[Dict[str, Any]]] = None,
+    spec_root: Optional[Path] = None,
+    include_spec: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """Returns (doc, candidates). doc is None when nothing or several candidates match."""
     by_path = {d["path"]: d for d in docs}
+    spec_by_path = {d["path"]: d for d in (spec_docs or [])}
     p = Path(ref).expanduser()
     if p.is_absolute() and p.is_file():
-        try:
-            rel = p.resolve().relative_to(root.resolve()).as_posix()
-        except ValueError:
-            rel = ""
-        if rel in by_path:
+        rel = is_path_within(p, root)
+        if rel and rel in by_path:
             return by_path[rel], []
+        if spec_root is not None:
+            srel = is_path_within(p, spec_root)
+            if srel and srel in spec_by_path:
+                return spec_by_path[srel], []
+    if ref.startswith(SPEC_PREFIX) and spec_by_path:
+        sub = ref[len(SPEC_PREFIX):]
+        for candidate in (sub, sub + ".md"):
+            if candidate in spec_by_path:
+                return spec_by_path[candidate], []
     for candidate in (ref, ref + ".md", f"{ARCHIVE_DIR}/{ref}", f"{ARCHIVE_DIR}/{ref}.md"):
         if candidate in by_path:
             return by_path[candidate], []
-    named = [d for d in docs if d["name"] in (ref, ref + ".md")]
+    if include_spec and spec_by_path:
+        for candidate in (ref, ref + ".md"):
+            if candidate in spec_by_path:
+                return spec_by_path[candidate], []
+    pool_named = docs + (list(spec_docs or []) if include_spec else [])
+    named = [d for d in pool_named if d["name"] in (ref, ref + ".md")]
     if len(named) == 1:
         return named[0], []
 
@@ -630,7 +795,8 @@ def resolve_ref(root: Path, docs: List[Dict[str, Any]], ref: str) -> Tuple[Optio
         include_archived = False
         archived_only = False
 
-    results, _ = run_search(root, docs, ParsedQuery(ref), Args)
+    Args.include_spec = include_spec
+    results, _ = run_search(root, docs, ParsedQuery(ref), Args, spec_docs=spec_docs, spec_root=spec_root)
     if not results:
         return None, []
     if len(results) == 1:
@@ -641,14 +807,21 @@ def resolve_ref(root: Path, docs: List[Dict[str, Any]], ref: str) -> Tuple[Optio
     return None, results[:5]
 
 
-def need_doc(root: Path, docs: List[Dict[str, Any]], ref: str) -> Dict[str, Any]:
-    doc, candidates = resolve_ref(root, docs, ref)
+def need_doc(
+    root: Path,
+    docs: List[Dict[str, Any]],
+    ref: str,
+    spec_docs: Optional[List[Dict[str, Any]]] = None,
+    spec_root: Optional[Path] = None,
+    include_spec: bool = False,
+) -> Dict[str, Any]:
+    doc, candidates = resolve_ref(root, docs, ref, spec_docs=spec_docs, spec_root=spec_root, include_spec=include_spec)
     if doc:
         return doc
     if candidates:
         print("多份文件符合，請指定其中一份（檔名或更具體的查詢）：", file=sys.stderr)
         for i, item in enumerate(candidates, 1):
-            print(describe(item, root, i), file=sys.stderr)
+            print(describe(item, root, i, spec_root=spec_root), file=sys.stderr)
         sys.exit(3)
     die(f"找不到符合的 session 文件: {ref}", 1)
     raise SystemExit(1)
@@ -670,28 +843,37 @@ def section_bounds(headings: List[Dict[str, Any]], total: int) -> List[Tuple[Dic
 
 def cmd_build(args: Any) -> int:
     root = docs_root(args.dir)
-    index = refresh(root, write=True, force=args.force)
+    spec_root = spec_root_for(root, args.spec_dir)
+    index = refresh(root, write=True, force=args.force, warn_bloated=True, spec_root=spec_root)
     live = sum(1 for d in index["docs"] if not d["archived"])
-    print(f"索引已更新：{len(index['docs'])} 份文件（現行 {live}，封存 {len(index['docs']) - live}）→ {root / INDEX_NAME}")
+    spec_count = len(index.get("spec_docs", []))
+    spec_part = f"，spec {spec_count} 份" if spec_count else ""
+    print(f"索引已更新：{len(index['docs'])} 份文件（現行 {live}，封存 {len(index['docs']) - live}{spec_part}）→ {root / INDEX_NAME}")
     return 0
 
 
 def cmd_find(args: Any) -> int:
     root = docs_root(args.dir)
+    spec_root = spec_root_for(root, args.spec_dir)
     pq = ParsedQuery(" ".join(args.query))
     if pq.empty:
         die("查詢是空的", 2)
-    docs = refresh(root, write=not args.no_refresh)["docs"]
-    results, note = run_search(root, docs, pq, args)
+    index = refresh(root, write=not args.no_refresh, spec_root=spec_root)
+    results, note = run_search(
+        root, index["docs"], pq, args,
+        spec_docs=index.get("spec_docs", []), spec_root=spec_root,
+    )
     if not results:
-        print("找不到符合的 session 文件。可以換個關鍵字，或加上 --include-archived。")
+        hint = "可以換個關鍵字，或加上 --include-archived" + ("" if args.include_spec else " / --include-spec")
+        print(f"找不到符合的 session 文件。{hint}。")
         return 1
     shown = results[: args.limit]
     if args.json:
         print(json.dumps({"note": note, "total": len(results), "results": [
-            {"path": str(root / r["doc"]["path"]), "name": r["name"], "date": r["date"], "title": r["doc"]["title"],
+            {"path": str(doc_file(root, spec_root, r["doc"])), "name": r["name"], "date": r["date"],
+             "title": r["doc"]["title"], "source": r["doc"].get("source", "session"),
              "jira": r["doc"]["jira"], "prs": r["doc"]["prs"], "archived": r["doc"]["archived"],
-             "size": r["doc"]["size"], "note": r["doc"]["note"],
+             "size": r["doc"]["size"], "note": r["doc"]["note"], "keywords": r["doc"].get("keywords", []),
              "parent": r["doc"]["parent"], "children": r["doc"]["children"],
              "score": r["score"], "match": r["why"]} for r in shown]}, ensure_ascii=False, indent=1))
         return 0
@@ -699,15 +881,21 @@ def cmd_find(args: Any) -> int:
         print(f"注意：{note}")
     print(f"找到 {len(results)} 筆，顯示前 {len(shown)} 筆（依相關度，其次新到舊）：")
     for i, item in enumerate(shown, 1):
-        print(describe(item, root, i))
+        print(describe(item, root, i, spec_root=spec_root))
     return 0
 
 
 def cmd_outline(args: Any) -> int:
     root = docs_root(args.dir)
-    doc = need_doc(root, refresh(root, write=not args.no_refresh)["docs"], args.ref)
-    lines = (root / doc["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
-    print(f"{doc['title']}  ({root / doc['path']}, {len(lines)} 行)")
+    spec_root = spec_root_for(root, args.spec_dir)
+    index = refresh(root, write=not args.no_refresh, spec_root=spec_root)
+    doc = need_doc(
+        root, index["docs"], args.ref,
+        spec_docs=index.get("spec_docs", []), spec_root=spec_root, include_spec=args.include_spec,
+    )
+    path = doc_file(root, spec_root, doc)
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    print(f"{doc['title']}  ({path}, {len(lines)} 行)")
     for number, (h, start, end) in enumerate(section_bounds(parse_headings(lines), len(lines)), 1):
         print(f"{number:>3}. L{start}-L{end} ({end - start + 1} 行) {'  ' * (h['level'] - 1)}{'#' * h['level']} {h['title']}")
     return 0
@@ -715,8 +903,14 @@ def cmd_outline(args: Any) -> int:
 
 def cmd_read(args: Any) -> int:
     root = docs_root(args.dir)
-    doc = need_doc(root, refresh(root, write=not args.no_refresh)["docs"], args.ref)
-    lines = (root / doc["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+    spec_root = spec_root_for(root, args.spec_dir)
+    index = refresh(root, write=not args.no_refresh, spec_root=spec_root)
+    doc = need_doc(
+        root, index["docs"], args.ref,
+        spec_docs=index.get("spec_docs", []), spec_root=spec_root, include_spec=args.include_spec,
+    )
+    path = doc_file(root, spec_root, doc)
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     ranges: List[Tuple[int, int, str]] = []
     if args.lines:
         m = re.fullmatch(r"(\d+)-(\d+)", args.lines)
@@ -727,8 +921,8 @@ def cmd_read(args: Any) -> int:
         bounds = section_bounds(parse_headings(lines), len(lines))
         key = args.section.casefold()
         if re.fullmatch(r"#\d+", args.section):
-            index = int(args.section[1:])
-            matches = [bounds[index - 1]] if 1 <= index <= len(bounds) else []
+            index_num = int(args.section[1:])
+            matches = [bounds[index_num - 1]] if 1 <= index_num <= len(bounds) else []
         else:
             matches = [b for b in bounds if key in b[0]["title"].casefold()]
         if not matches:
@@ -744,9 +938,10 @@ def cmd_read(args: Any) -> int:
     else:
         ranges.append((1, len(lines), "all"))
 
+    display_path = f"{SPEC_PREFIX}{doc['path']}" if doc.get("source") == "spec" else doc["path"]
     budget = args.max_chars
     for start, end, label in ranges:
-        info = f"{doc['path']} L{start}-L{end}"
+        info = f"{display_path} L{start}-L{end}"
         if label not in ("all", "lines"):
             info += f" § {label}"
         print(f"<!-- {info} -->")
@@ -754,9 +949,298 @@ def cmd_read(args: Any) -> int:
         if len(chunk) > budget:
             print(chunk[:budget])
             print(f"\n<!-- 已截斷：輸出超過 {args.max_chars} 字元。用 outline 找章節，再用 --section 或 --lines 讀取需要的部分 -->")
-            return 0
+            break
         print(chunk)
         budget -= len(chunk)
+    if doc.get("source") != "spec" and not doc["archived"]:
+        maybe_emit_spec_hint(doc, index["docs"], track=not args.no_track)
+    return 0
+
+
+# --------------------------------------------------------------------------- spec hints (Rule of Two)
+
+def state_dir() -> Path:
+    configured = os.environ.get(ENV_STATE_DIR)
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".local" / "state" / "session-docs"
+
+
+def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def load_spec_hints(sdir: Optional[Path] = None) -> Dict[str, Any]:
+    path = (sdir or state_dir()) / SPEC_HINTS_NAME
+    data = read_json(path, {})
+    return data.get("entries", {}) if isinstance(data, dict) and isinstance(data.get("entries"), dict) else {}
+
+
+def update_spec_hint(key: str, entry: Optional[Dict[str, Any]], sdir: Optional[Path] = None) -> bool:
+    directory = sdir or state_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = directory / SPEC_HINTS_NAME
+    lock_fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock_fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        entries = load_spec_hints(directory)
+        if entry is None:
+            if key not in entries:
+                return False
+            del entries[key]
+        else:
+            entries[key] = entry
+        payload = json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+        fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=".spec-hints-")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return True
+
+
+def load_read_history(sdir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    path = (sdir or state_dir()) / READ_HISTORY_NAME
+    rows: List[Dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        return []
+    return rows
+
+
+def append_read_history(entry: Dict[str, Any], sdir: Optional[Path] = None) -> None:
+    directory = sdir or state_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = directory / READ_HISTORY_NAME
+    lock_fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock_fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def current_read_context() -> Dict[str, str]:
+    cwd = os.getcwd()
+    branch = ""
+    try:
+        out = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=2,
+        )
+        if out.returncode == 0:
+            branch = out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    jiras = jira_keys(branch) if branch else []
+    return {"cwd": cwd, "branch": branch, "jira": jiras[0] if jiras else ""}
+
+
+def canonical_session_doc(doc: Dict[str, Any], docs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Attribute child reads and hints to their live main document when present."""
+    if doc.get("is_child"):
+        parent_name = f"{Path(doc['path']).parent.name}.md"
+        for candidate in docs:
+            if not candidate["archived"] and candidate["path"] == parent_name:
+                return candidate
+    return doc
+
+
+def is_finished_status(status: str) -> bool:
+    return bool(RE_FINISHED_STATUS.search(status)) and not bool(RE_ACTIVE_STATUS.search(status))
+
+
+def doc_is_mature(doc: Dict[str, Any], today: Optional[date] = None) -> bool:
+    today = today or date.today()
+    if is_finished_status(doc.get("status", "")):
+        return True
+    if doc.get("date"):
+        try:
+            doc_date = date.fromisoformat(doc["date"])
+        except ValueError:
+            return False
+        return (today - doc_date).days >= MATURE_DOC_DAYS
+    return False
+
+
+def context_switched(prev: Dict[str, Any], curr: Dict[str, str], now: datetime) -> Optional[str]:
+    prev_jira, curr_jira = prev.get("jira") or "", curr.get("jira") or ""
+    if prev_jira and curr_jira and prev_jira != curr_jira:
+        return f"切換任務（{prev_jira} → {curr_jira}）"
+    prev_branch, curr_branch = prev.get("branch") or "", curr.get("branch") or ""
+    if (prev_branch and curr_branch and prev_branch != curr_branch
+            and prev_branch not in DEFAULT_BRANCHES and curr_branch not in DEFAULT_BRANCHES):
+        return f"切換分支（{prev_branch} → {curr_branch}）"
+    prev_cwd, curr_cwd = prev.get("cwd") or "", curr.get("cwd") or ""
+    if prev_cwd and curr_cwd and prev_cwd != curr_cwd:
+        return "不同工作目錄跨任務重讀"
+    prev_dt = _parse_iso_dt(prev.get("ts"))
+    if prev_dt is not None and (now - prev_dt).days >= CONTEXT_GAP_DAYS:
+        return f"相隔 {(now - prev_dt).days} 天再次讀取"
+    return None
+
+
+def cross_doc_referrers(target: Dict[str, Any], docs: List[Dict[str, Any]]) -> List[str]:
+    """Live sessions from distinct tasks/Jira keys that reference `target`."""
+    target_jiras = set(target.get("jira", []))
+    topic_prefix = f"{Path(target['name']).stem}/"
+    seen_contexts: set[str] = set()
+    referrers: List[str] = []
+    for d in docs:
+        if d["archived"] or d["path"] == target["path"] or d["path"].startswith(topic_prefix):
+            continue
+        if target["name"] not in d.get("links", []):
+            continue
+        other_jiras = [k for k in d.get("jira", []) if k not in target_jiras]
+        if d.get("jira") and not other_jiras:
+            continue
+        ctx = other_jiras[0] if other_jiras else (d.get("parent") or d["path"])
+        if ctx not in seen_contexts:
+            seen_contexts.add(ctx)
+            referrers.append(d["name"])
+    return referrers
+
+
+def evaluate_spec_hint(
+    target: Dict[str, Any],
+    docs: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    hints: Dict[str, Any],
+    ctx: Dict[str, str],
+    now: datetime,
+) -> Optional[str]:
+    if target["archived"] or target.get("source") == "spec":
+        return None
+    if target["path"] in hints and hints[target["path"]].get("status") in ("dismissed", "promoted"):
+        return None
+    if not doc_is_mature(target, now.date()):
+        return None
+    for prev in reversed(history):
+        if prev.get("doc") != target["path"]:
+            continue
+        reason = context_switched(prev, ctx, now)
+        if reason:
+            return reason
+    refs = cross_doc_referrers(target, docs)
+    if len(refs) >= 2:
+        return f"已被 {len(refs)} 份不同任務文件引用（{'、'.join(refs[:2])}）"
+    return None
+
+
+def maybe_emit_spec_hint(doc: Dict[str, Any], docs: List[Dict[str, Any]], track: bool = True) -> None:
+    target = canonical_session_doc(doc, docs)
+    sdir = state_dir()
+    now = datetime.now(timezone.utc)
+    ctx = current_read_context()
+    hints = load_spec_hints(sdir)
+    history = load_read_history(sdir)
+    reason = evaluate_spec_hint(target, docs, history, hints, ctx, now)
+    if reason:
+        print(
+            f"[hint] {target['path']} 符合第二次規則（{reason}），"
+            f"回答完問題後可順口詢問是否濃縮成規格文件；"
+            f"若不需再提醒可執行：session_docs.py spec-hint dismiss {target['path']}",
+            file=sys.stderr,
+        )
+    if track:
+        try:
+            append_read_history({"ts": now.isoformat(), "doc": target["path"], **ctx}, sdir)
+        except OSError:
+            pass
+
+
+def cmd_spec_hint(args: Any) -> int:
+    root = docs_root(args.dir)
+    spec_root = spec_root_for(root, args.spec_dir)
+    sdir = state_dir()
+    index = refresh(root, write=not args.no_refresh, spec_root=spec_root)
+    docs = index["docs"]
+    hints = load_spec_hints(sdir)
+
+    if args.action == "list":
+        today = date.today()
+        ref_candidates = []
+        for doc in docs:
+            if doc["archived"] or doc["is_child"] or doc["path"] in hints:
+                continue
+            if not doc_is_mature(doc, today):
+                continue
+            refs = cross_doc_referrers(doc, docs)
+            if len(refs) >= 2:
+                ref_candidates.append({"path": doc["path"], "title": doc["title"], "referrers": refs})
+        if args.json:
+            print(json.dumps({"entries": hints, "cross_ref_candidates": ref_candidates}, ensure_ascii=False, indent=1))
+            return 0
+        if not hints and not ref_candidates:
+            print("目前沒有已標記的 spec-hint 項目，也沒有達跨文件引用門檻的候選。")
+            return 0
+        if hints:
+            print("已標記項目：")
+            for path, info in sorted(hints.items()):
+                extra = f" → {info['spec']}" if info.get("spec") else ""
+                print(f"  - [{info.get('status')}] {path}{extra} ({info.get('updated_at', '-')})")
+        if ref_candidates:
+            print("達跨文件引用門檻的候選（≥ 2 份不同任務引用）：")
+            for c in ref_candidates:
+                print(f"  - {c['path']}（被 {'、'.join(c['referrers'][:3])} 引用）")
+        return 0
+
+    if not args.ref:
+        die(f"spec-hint {args.action} 需要指定文件 REF", 2)
+
+    if args.action == "reset":
+        key = args.ref if args.ref in hints else None
+        if key is None:
+            doc, _ = resolve_ref(root, docs, args.ref)
+            if doc:
+                key = canonical_session_doc(doc, docs)["path"]
+        try:
+            removed = key is not None and update_spec_hint(key, None, sdir)
+        except OSError as exc:
+            die(f"無法寫入 spec-hints 狀態檔: {exc}", 2)
+        if not removed:
+            print(f"沒有找到 {args.ref} 的 spec-hint 標記。")
+            return 1
+        print(f"已清除 spec-hint 標記：{key}")
+        return 0
+
+    doc = need_doc(root, docs, args.ref)
+    target = canonical_session_doc(doc, docs)
+    if args.action == "promoted" and not args.spec:
+        die("spec-hint promoted 需要 --spec 指定對應的 spec 路徑", 2)
+    status = "dismissed" if args.action == "dismiss" else args.action
+    entry = {
+        "status": status,
+        "updated_at": date.today().isoformat(),
+        "spec": args.spec if args.action == "promoted" else None,
+    }
+    try:
+        update_spec_hint(target["path"], entry, sdir)
+    except OSError as exc:
+        die(f"無法寫入 spec-hints 狀態檔: {exc}", 2)
+    extra = f" → {args.spec}" if args.action == "promoted" else ""
+    print(f"已標記為 {status}：{target['path']}{extra}")
     return 0
 
 
@@ -771,6 +1255,11 @@ def slug_of(name: str) -> str:
     return SLUG_PREFIX.sub("", name[:-3] if name.endswith(".md") else name).casefold()
 
 
+def session_link_roots(root: Path) -> List[str]:
+    """Recognize configured absolute links and legacy docs/sessions links."""
+    return sorted({root.absolute().as_posix(), root.resolve().as_posix(), "docs/sessions"})
+
+
 def candidates(root: Path, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     found: Dict[str, Dict[str, Any]] = {}
     rank = {"high": 3, "medium": 2, "low": 1}
@@ -783,9 +1272,10 @@ def candidates(root: Path, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     live_names = {d["name"] for d in live}
 
     # 1. Save scripts whose target document already exists (derived artifacts).
+    link_roots = "|".join(re.escape(prefix) for prefix in session_link_roots(root))
     for script in sorted(root.glob("*.sh")):
         text = script.read_text(encoding="utf-8", errors="replace")
-        for target in re.findall(r"docs/sessions/([^'\" \n]+\.md)", text):
+        for target in re.findall(rf"(?:{link_roots})/([^'\"\n]+?\.md)(?=['\"\s]|$)", text):
             if "tee" in text and target in live_names:
                 add(script.name, "high", f"儲存腳本；目標文件已存在：{target}", target)
 
@@ -816,7 +1306,8 @@ def candidates(root: Path, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def cmd_candidates(args: Any) -> int:
     root = docs_root(args.dir)
-    items = candidates(root, refresh(root, write=not args.no_refresh)["docs"])
+    spec_root = spec_root_for(root, args.spec_dir)
+    items = candidates(root, refresh(root, write=not args.no_refresh, spec_root=spec_root)["docs"])
     if args.json:
         print(json.dumps(items, ensure_ascii=False, indent=1))
         return 0
@@ -844,18 +1335,24 @@ def inbound_refs(root: Path, name: str, skip_folder: Optional[str] = None) -> Li
 
 def cmd_archive(args: Any) -> int:
     root = docs_root(args.dir)
-    docs = refresh(root, write=not args.no_refresh)["docs"]
+    spec_root = spec_root_for(root, args.spec_dir)
+    index = refresh(root, write=not args.no_refresh, spec_root=spec_root)
+    docs = index["docs"]
     ref_name = Path(args.ref).name
     if args.ref == ref_name and not ref_name.endswith(".md") and (root / ref_name).is_file():
         if ref_name in {INDEX_NAME, ALIASES_NAME, CONFIG_NAME, MANIFEST_NAME} or ref_name.startswith("."):
             die(f"不可封存系統或索引檔案: {ref_name}", 2)
         doc_path = ref_name  # non-Markdown derived file (for example a save script)
     else:
-        doc = need_doc(root, docs, args.ref)
+        doc = need_doc(root, docs, args.ref, spec_docs=index["spec_docs"], spec_root=spec_root)
+        if doc["source"] == "spec":
+            die(f"不可封存 spec 文件: {args.ref}", 2)
         if doc["archived"]:
             die(f"{doc['path']} 已經在封存區", 2)
         doc_path = doc["path"]
     source = root / doc_path
+    if spec_root is not None and is_path_within(source, spec_root):
+        die(f"不可封存 spec 文件: {args.ref}", 2)
     archive = root / ARCHIVE_DIR
     topic = source.stem if doc_path.endswith(".md") and "/" not in doc_path else None
     children = [d["path"] for d in docs if topic and not d["archived"] and d["path"].startswith(f"{topic}/")]
@@ -887,7 +1384,7 @@ def cmd_archive(args: Any) -> int:
         print(f"  其他文件提到此檔名（{len(refs)} 份）：")
         for ref in refs:
             print(f"    - {ref.relative_to(root)}")
-        print("  搬移後這些連結需要更新；可加 --update-links 自動改寫完整路徑形式（docs/sessions/<檔名>）。")
+        print("  搬移後這些連結需要更新；可加 --update-links 自動改寫完整路徑。")
     if not args.yes:
         return 0
 
@@ -904,18 +1401,19 @@ def cmd_archive(args: Any) -> int:
                         "superseded_by": superseded if rel == doc_path else doc_path}
     save_manifest(root, entries)
     if args.update_links:
-        pairs = [(f"docs/sessions/{doc_path}", f"docs/sessions/{ARCHIVE_DIR}/{doc_path}")]
+        link_paths = [doc_path]
         if children:
-            pairs.append((f"docs/sessions/{topic}/", f"docs/sessions/{ARCHIVE_DIR}/{topic}/"))
+            link_paths.append(f"{topic}/")
         for ref in refs:
             text = ref.read_text(encoding="utf-8")
             new_text = text
-            for old, new in pairs:
-                new_text = new_text.replace(old, new)
+            for prefix in session_link_roots(root):
+                for path in link_paths:
+                    new_text = new_text.replace(f"{prefix}/{path}", f"{prefix}/{ARCHIVE_DIR}/{path}")
             if new_text != text:
                 ref.write_text(new_text, encoding="utf-8")
                 print(f"  已更新連結：{ref.relative_to(root)}")
-    refresh(root, write=True)
+    refresh(root, write=True, spec_root=spec_root)
     print("完成。已移動、寫入 manifest 並更新索引。")
     return 0
 
@@ -926,6 +1424,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="session_docs.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dir", help=f"sessions directory (defaults to ${ENV_DIR})")
+    parser.add_argument("--spec-dir", help=f"spec directory (defaults to ${ENV_SPEC_DIR} or sibling spec/)")
     parser.add_argument("--no-refresh", action="store_true", help="do not write index.json while searching")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -938,11 +1437,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--include-archived", action="store_true")
     p.add_argument("--archived-only", action="store_true")
+    p.add_argument("--include-spec", action="store_true", help="also search specs")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_find)
 
     p = sub.add_parser("outline", help="list headings with line ranges")
     p.add_argument("ref")
+    p.add_argument("--include-spec", action="store_true", help="also search specs")
     p.set_defaults(func=cmd_outline)
 
     p = sub.add_parser("read", help="print a document or one section")
@@ -952,7 +1453,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="when several sections match, read all of them")
     p.add_argument("--lines", help="line range A-B")
     p.add_argument("--max-chars", type=int, default=40000)
+    p.add_argument("--include-spec", action="store_true", help="also search specs")
+    p.add_argument("--no-track", action="store_true", help="do not record this read in local state")
     p.set_defaults(func=cmd_read)
+
+    p = sub.add_parser("spec-hint", help="manage Rule-of-Two spec promotion reminders")
+    p.add_argument("action", choices=("list", "dismiss", "promoted", "reset"))
+    p.add_argument("ref", nargs="?")
+    p.add_argument("--spec", help="target spec path (required for promoted)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_spec_hint)
 
     p = sub.add_parser("archive-candidates", help="propose documents that look archivable")
     p.add_argument("--json", action="store_true")

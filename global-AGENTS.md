@@ -96,6 +96,7 @@ When asked to save or document a session:
 
 - Use `SESSION_DOCS_DIR` or the session documentation directory in the local agent instructions as the default destination.
 - Follow the naming convention `YYYY-MM-DD-topic.md`.
+- Optionally add a `- 關鍵字：` metadata line with 3–5 relevant search terms, using both Chinese and English when useful.
 - Provide the complete CLI command needed to save the document.
 - Prefer `tee` or an appropriate shell redirection method for writing files.
 - Do not assume the `cat` alias behaves like the system `cat` executable.
@@ -105,6 +106,7 @@ When asked to save or document a session:
 When asked to reference specifications or requirements:
 
 - Check the specification directory from the local agent instructions when filesystem access is available.
+- Use `session-docs find --include-spec` to search that directory alongside session documents. The skill's Rule of Two can flag sessions worth distilling into reusable specs.
 - If the files are unavailable, request the relevant specification context.
 - Do not invent requirements or assume specifications exist.
 

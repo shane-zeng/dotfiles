@@ -1,19 +1,11 @@
 # Codex Global Instructions
 
-- Resolve the installed entry symlink to find this repository's source
-  directory. Use `$CODEX_HOME/AGENTS.md` when `CODEX_HOME` is set; otherwise
-  use `~/.codex/AGENTS.md`. For example:
-
-  ```zsh
-  instructions_entry="${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-  instructions_repo="$(dirname "$(readlink "$instructions_entry")")"
-  ```
-
-- At the start of each task, read
-  `"$instructions_repo/global-AGENTS.md"` and follow it as the shared personal
-  guidance.
+- Read the installed files directly, preferring a file-reading tool when
+  available.
+- At the start of each task, read `${CODEX_HOME:-$HOME/.codex}/global-AGENTS.md`
+  and follow it as the shared personal guidance.
 - Before drafting or creating a commit message, read
-  `"$instructions_repo/global-git-commit-instructions.md"` and follow its
+  `${CODEX_HOME:-$HOME/.codex}/global-git-commit-instructions.md` and follow its
   format and Codex attribution rules.
 - Commit formatting guidance does not authorize creating a commit. Create one
   only when explicitly requested.

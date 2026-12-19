@@ -40,6 +40,10 @@ fi
 check_link "$repo_dir/ghostty/config" "$HOME/Library/Application Support/com.mitchellh.ghostty/config.ghostty"
 check_link "$repo_dir/codex-global-AGENTS.md" "$codex_dir/AGENTS.md"
 check_link "$repo_dir/agy-global-AGENTS.md" "$agy_dir/AGENTS.md"
+for instructions in global-AGENTS.md global-git-commit-instructions.md; do
+    check_link "$repo_dir/$instructions" "$codex_dir/$instructions"
+    check_link "$repo_dir/$instructions" "$agy_dir/$instructions"
+done
 check_link "$repo_dir/global-AGENTS.md" "$HOME/.claude/CLAUDE.md"
 check_link "$repo_dir/claude/commands/commit.md" "$HOME/.claude/commands/commit.md"
 for skill in session-docs general-code-review pr-review-judge gws-workspace; do
