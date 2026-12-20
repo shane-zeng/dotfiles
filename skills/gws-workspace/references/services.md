@@ -1,19 +1,19 @@
 # Service Reference
 
-Commands verified against `gws` 0.22.5. For anything not listed, use `gws <service> --help` and `gws schema <service.resource.method>`. Every write below follows the confirmation and `--dry-run` steps in SKILL.md; check the method's scopes with `gws schema ... | jq .scopes` before telling the user it will work.
+Examples use `gwscli` for Google Workspace CLI 0.22.5. For anything not listed, use `gwscli <service> --help` and `gwscli schema <service.resource.method>`. Every write below follows the confirmation and `--dry-run` steps in SKILL.md; check the method's scopes with `gwscli schema ... | jq .scopes` before telling the user it will work.
 
 ## Gmail
 
 ```zsh
 # List messages using Gmail search syntax (sender, subject, date); --labels adds label names
-gws gmail +triage --max 20 --query 'from:someone@example.com newer_than:7d' --format json
+gwscli gmail +triage --max 20 --query 'from:someone@example.com newer_than:7d' --format json
 # Read a single message
-gws gmail +read --id <messageId> --headers
-gws gmail +read --id <messageId> --html     # For HTML-only messages
+gwscli gmail +read --id <messageId> --headers
+gwscli gmail +read --id <messageId> --html     # For HTML-only messages
 # Read a whole conversation
-gws gmail users threads get --params '{"userId":"me","id":"<threadId>","format":"full"}'
+gwscli gmail users threads get --params '{"userId":"me","id":"<threadId>","format":"full"}'
 # List labels
-gws gmail users labels list --params '{"userId":"me"}'
+gwscli gmail users labels list --params '{"userId":"me"}'
 ```
 
 - In search syntax, nested labels must be lowercased with hyphens, e.g. `Alerts/web-errors` becomes `label:alerts-web-errors`.
@@ -26,26 +26,26 @@ gws gmail users labels list --params '{"userId":"me"}'
 
 ```zsh
 # Search files (q syntax; wrap string literals in single quotes)
-gws drive files list --params "{\"q\":\"name contains '規格' and trashed=false\",\"pageSize\":10,\"fields\":\"files(id,name,mimeType,modifiedTime,webViewLink)\",\"corpora\":\"allDrives\",\"includeItemsFromAllDrives\":true,\"supportsAllDrives\":true}"
+gwscli drive files list --params "{\"q\":\"name contains '規格' and trashed=false\",\"pageSize\":10,\"fields\":\"files(id,name,mimeType,modifiedTime,webViewLink)\",\"corpora\":\"allDrives\",\"includeItemsFromAllDrives\":true,\"supportsAllDrives\":true}"
 # Export Google Doc content (Docs -> text/markdown or text/plain; Sheets -> text/csv; Slides -> text/plain)
-cd "$TMPDIR" && gws drive files export --params '{"fileId":"<id>","mimeType":"text/markdown"}' --output doc.md
+cd "$TMPDIR" && gwscli drive files export --params '{"fileId":"<id>","mimeType":"text/markdown"}' --output doc.md
 # Read structured Docs content
-gws docs documents get --params '{"documentId":"<id>"}'
+gwscli docs documents get --params '{"documentId":"<id>"}'
 ```
 
 - Extract the file ID from a Google URL: the segment inside `/d/<id>/`.
 - Include `corpora=allDrives`, `includeItemsFromAllDrives`, and `supportsAllDrives` for Shared Drives, or files may not appear in search results.
 - To read document content, prefer exporting to Markdown or plain text rather than parsing `documents get` JSON.
 - Filter by type with `mimeType='application/vnd.google-apps.document'` (`.spreadsheet`, `.presentation`).
-- **Writes**: `drive.file` covers only files that `gws` created or opened, so editing an existing file the user shared needs `drive`. `drive +upload` uploads a local file; `docs +write` appends text to a document. Creating or formatting Docs and Sheets is usually better done with the `google-workspace` connector skill.
-- **Default permissions & delete**: Files created by `gws` are accessible only to the owner by default; verify with `gws drive permissions list --params '{"fileId":"<id>","fields":"permissions(type,role,emailAddress)"}'` and let the user adjust sharing in the Google UI rather than via `gws`. `gws drive files delete --params '{"fileId":"<id>"}'` **permanently deletes** the file (bypasses trash) and writes a 0-byte `download.html` in the current directory; confirm the exact single file ID with `files list` first, remove `download.html` afterwards, and re-check with `files list`.
+- **Writes**: `drive.file` covers only files that `gwscli` created or opened, so editing an existing file the user shared needs `drive`. `drive +upload` uploads a local file; `docs +write` appends text to a document. Creating or formatting Docs and Sheets is usually better done with the `google-workspace` connector skill.
+- **Default permissions & delete**: Files created by `gwscli` are accessible only to the owner by default; verify with `gwscli drive permissions list --params '{"fileId":"<id>","fields":"permissions(type,role,emailAddress)"}'` and let the user adjust sharing in the Google UI rather than via `gwscli`. `gwscli drive files delete --params '{"fileId":"<id>"}'` **permanently deletes** the file (bypasses trash) and writes a 0-byte `download.html` in the current directory; confirm the exact single file ID with `files list` first, remove `download.html` afterwards, and re-check with `files list`.
 
 ## Sheets
 
 ```zsh
-gws sheets +read --spreadsheet <id> --range "Sheet1!A1:D10"
-gws sheets +read --spreadsheet <id> --range Sheet1 --format csv
-gws sheets spreadsheets get --params '{"spreadsheetId":"<id>","fields":"sheets.properties"}'   # List tabs
+gwscli sheets +read --spreadsheet <id> --range "Sheet1!A1:D10"
+gwscli sheets +read --spreadsheet <id> --range Sheet1 --format csv
+gwscli sheets spreadsheets get --params '{"spreadsheetId":"<id>","fields":"sheets.properties"}'   # List tabs
 ```
 
 - Reading accepts `drive.readonly`, so a dedicated Sheets scope is not required to read.
@@ -55,42 +55,42 @@ gws sheets spreadsheets get --params '{"spreadsheetId":"<id>","fields":"sheets.p
 
 ```zsh
 # Read a deck: slide IDs, layouts, and text
-gws slides presentations get --params '{"presentationId":"<id>"}' \
+gwscli slides presentations get --params '{"presentationId":"<id>"}' \
   | jq '.slides[] | {id: .objectId, text: [.pageElements[]?.shape.text.textElements[]?.textRun.content] | join("")}'
-# Render one slide to check the result visually (run both gws and curl outside the sandbox)
-gws slides presentations pages getThumbnail \
+# Render one slide to check the result visually (run both gwscli and curl outside the sandbox)
+gwscli slides presentations pages getThumbnail \
   --params '{"presentationId":"<id>","pageObjectId":"<slideId>","thumbnailProperties.thumbnailSize":"LARGE"}' > thumb.json 2>/dev/null
 curl -sL "$(jq -r .contentUrl thumb.json)" -o slide.png
 # Create a deck (write; redirect real output to a file because the full deck JSON is easily truncated)
-gws slides presentations create --json '{"title":"<title>"}' --dry-run
-gws slides presentations create --json '{"title":"<title>"}' > create.json 2>/dev/null && jq -r .presentationId create.json
+gwscli slides presentations create --json '{"title":"<title>"}' --dry-run
+gwscli slides presentations create --json '{"title":"<title>"}' > create.json 2>/dev/null && jq -r .presentationId create.json
 # Edit a deck: all changes go through one batchUpdate request list (write)
-gws slides presentations batchUpdate --params '{"presentationId":"<id>"}' \
+gwscli slides presentations batchUpdate --params '{"presentationId":"<id>"}' \
   --json '{"requests":[{"createSlide":{"slideLayoutReference":{"predefinedLayout":"TITLE_AND_BODY"}}}]}' --dry-run
 ```
 
-- Writes need `presentations` (or `drive` / `drive.file` for decks `gws` created).
-- `batchUpdate` is applied atomically: if one request fails, none are applied. Read the deck first to get the object IDs you will reference, and look up request shapes with `gws schema slides.Request` (all request kinds) and `gws schema slides.CreateSlideRequest` (one kind). The fully resolved `batchUpdate` schema is very large; avoid dumping it.
+- Writes need `presentations` (or `drive` / `drive.file` for decks `gwscli` created).
+- `batchUpdate` is applied atomically: if one request fails, none are applied. Read the deck first to get the object IDs you will reference, and look up request shapes with `gwscli schema slides.Request` (all request kinds) and `gwscli schema slides.CreateSlideRequest` (one kind). The fully resolved `batchUpdate` schema is very large; avoid dumping it.
 - Common requests: `createSlide`, `insertText`, `deleteText`, `replaceAllText`, `createShape`, `createImage`, `updateTextStyle`, `deleteObject`.
 - **Deck creation & rebuilding**:
   - A newly created deck includes a default blank title slide (`objectId`: `"p"`); delete it in the same `batchUpdate` when building custom slides.
   - `objectId` values must be at least 5 characters.
-  - When rebuilding slides (full deck or single slide via `insertionIndex`), fetch existing IDs with `gws slides presentations get --params '{"presentationId":"<id>","fields":"slides.objectId"}'`, create replacement slides with a **new tag prefix** (never reuse an old `objectId`), and append `deleteObject` for the old slide IDs in the same batch.
+  - When rebuilding slides (full deck or single slide via `insertionIndex`), fetch existing IDs with `gwscli slides presentations get --params '{"presentationId":"<id>","fields":"slides.objectId"}'`, create replacement slides with a **new tag prefix** (never reuse an old `objectId`), and append `deleteObject` for the old slide IDs in the same batch.
 - **Formatting & layout**:
   - `createParagraphBullets` strips leading `\t` characters (used for nesting levels), shifting subsequent character indices. Apply all `updateTextStyle` / `updateParagraphStyle` requests first, then run `createParagraphBullets` **from back to front**. In narrow cards, prefer a plain `▪ ` prefix over default bullets to avoid large indents and orphan words.
   - Text boxes do not support rounded corners or padding via the API; build cards as a background `createShape` rectangle with an overlaid text box.
   - Element `size` returned by `presentations get` is often a fixed default; compute actual dimensions from `transform.scaleX` / `transform.scaleY`.
 - **CLI & verification**:
-  - When passing `--json "$(cat req.json)"`, verify `req.json` is non-empty first (an empty file triggers a misleading `EOF while parsing` error), and avoid piping `gws` directly into commands that may exit early (such as a failing `rg` pattern) and abort the request.
+  - When passing `--json "$(cat req.json)"`, verify `req.json` is non-empty first (an empty file triggers a misleading `EOF while parsing` error), and avoid piping `gwscli` directly into commands that may exit early (such as a failing `rg` pattern) and abort the request.
   - After a write, read the deck or download a `LARGE` thumbnail immediately (`contentUrl` expires quickly) and inspect the PNG for text overflow, bottom clipping, or orphan words before reporting success.
 
 ## Calendar
 
 ```zsh
-gws calendar +agenda --today --format json      # Also --tomorrow, --week, --days N, --calendar <name>
-gws calendar events list --params '{"calendarId":"primary","timeMin":"2026-11-12T00:00:00+08:00","timeMax":"2026-11-13T00:00:00+08:00","singleEvents":true,"orderBy":"startTime"}'
+gwscli calendar +agenda --today --format json      # Also --tomorrow, --week, --days N, --calendar <name>
+gwscli calendar events list --params '{"calendarId":"primary","timeMin":"2026-11-12T00:00:00+08:00","timeMax":"2026-11-13T00:00:00+08:00","singleEvents":true,"orderBy":"startTime"}'
 # Free/busy for finding a meeting slot
-gws calendar freebusy query --json '{"timeMin":"<RFC3339>","timeMax":"<RFC3339>","items":[{"id":"primary"}]}'
+gwscli calendar freebusy query --json '{"timeMin":"<RFC3339>","timeMax":"<RFC3339>","items":[{"id":"primary"}]}'
 ```
 
 - `+agenda` queries all calendars and uses the Google account timezone by default; override with `--timezone`.
@@ -99,8 +99,8 @@ gws calendar freebusy query --json '{"timeMin":"<RFC3339>","timeMax":"<RFC3339>"
 ## Chat
 
 ```zsh
-gws chat spaces list --params '{"pageSize":50}'
-gws chat spaces messages list --params '{"parent":"spaces/<id>","pageSize":20,"orderBy":"createTime desc"}'
+gwscli chat spaces list --params '{"pageSize":50}'
+gwscli chat spaces messages list --params '{"parent":"spaces/<id>","pageSize":20,"orderBy":"createTime desc"}'
 ```
 
 - **Writes**: `chat +send` posts to a space and needs `chat.messages` or `chat.messages.create`.
@@ -108,8 +108,8 @@ gws chat spaces messages list --params '{"parent":"spaces/<id>","pageSize":20,"o
 ## Tasks
 
 ```zsh
-gws tasks tasklists list
-gws tasks tasks list --params '{"tasklist":"<tasklistId>","showCompleted":false}'
+gwscli tasks tasklists list
+gwscli tasks tasks list --params '{"tasklist":"<tasklistId>","showCompleted":false}'
 ```
 
 - Needs `tasks.readonly` or `tasks`; `workflow +standup-report` also reads tasks.
@@ -120,9 +120,9 @@ All three are read-only and support `--format table`.
 
 | Helper | Output | Needs |
 | --- | --- | --- |
-| `gws workflow +meeting-prep [--calendar <id>]` | Next upcoming event with attendees, description, and linked docs | Calendar |
-| `gws workflow +standup-report` | Today's meetings plus open tasks | Calendar, Tasks |
-| `gws workflow +weekly-digest` | This week's meetings plus unread mail count | Calendar, Gmail |
+| `gwscli workflow +meeting-prep [--calendar <id>]` | Next upcoming event with attendees, description, and linked docs | Calendar |
+| `gwscli workflow +standup-report` | Today's meetings plus open tasks | Calendar, Tasks |
+| `gwscli workflow +weekly-digest` | This week's meetings plus unread mail count | Calendar, Gmail |
 
 ## Script Candidates Under Observation
 

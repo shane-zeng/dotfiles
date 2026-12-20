@@ -1,4 +1,4 @@
 interface:
   display_name: "Google Workspace CLI"
-  short_description: "用 gws 查詢與經確認後編輯 Gmail、Drive、Docs、Sheets、Slides、Calendar、Chat"
+  short_description: "用 gwscli 查詢與經確認後編輯 Gmail、Drive、Docs、Sheets、Slides、Calendar、Chat"
   default_prompt: "使用 $gws-workspace 幫我準備下一場會議：列出議程、與會者與相關文件。"
