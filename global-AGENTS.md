@@ -110,6 +110,26 @@ When asked to reference specifications or requirements:
 - If the files are unavailable, request the relevant specification context.
 - Do not invent requirements or assume specifications exist.
 
+## Specification Keywords (BCP 14)
+
+- Apply only to engineering specification documents that readers implement
+  or verify against (API contracts, system specs, integration or
+  development guidelines). Do not use in session logs, inventories,
+  summaries, normal conversation, or business documents written for
+  non-engineers (managers, PMs, QA).
+- Use uppercase RFC 2119 / RFC 8174 keywords (`MUST`, `MUST NOT`,
+  `SHOULD`, `SHOULD NOT`, `MAY`) while keeping surrounding prose in
+  Traditional Chinese.
+- Use them only for implementation or acceptance requirements, not when
+  describing current behavior, background, or rationale.
+- When using `SHOULD` or `SHOULD NOT`, state when exceptions are
+  acceptable.
+- Requirement levels must come from confirmed sources or user
+  confirmation—never infer or upgrade a suggestion to `MUST`. Mark
+  uncertain items as pending confirmation.
+- When editing an existing document, follow its existing wording style
+  rather than rewriting it to BCP 14 keywords.
+
 ---
 
 # Python Tooling — uv
