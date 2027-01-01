@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -674,6 +675,184 @@ class SessionDocsTest(unittest.TestCase):
             code, out, _ = self.cli("read", target)
             self.assertEqual(code, 0)
             self.assertIn("正文。", out)
+
+
+class CommitTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name).resolve()
+        self.root = self.repo / "docs" / "sessions"
+        self.root.mkdir(parents=True)
+        (self.repo / "docs" / "spec").mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SESSION_DOCS_"))}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        env_patch = patch.dict(os.environ, env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "tester")
+        self.git("config", "user.email", "tester@example.com")
+        self.write("base.md", "# 基礎\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "init")
+
+    def write(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def git(self, *argv):
+        return subprocess.run(["git", "-C", str(self.repo), *argv], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def cli(self, *argv):
+        return run_cli("--dir", str(self.root), *argv)
+
+    def head_files(self):
+        return self.git("-c", "core.quotePath=false", "show", "--name-only", "--format=", "HEAD").splitlines()
+
+    def test_commits_only_named_file_and_keeps_other_staged_work(self):
+        self.write("2026-12-01-DEMO-12345-topic.md", "# 主題\n")
+        self.write("other.md", "# 其他 session 寫到一半\n")
+        self.write("base.md", "# 基礎\n\n別人已 stage 的修改\n")
+        self.git("add", "docs/sessions/base.md")
+        code, out, err = self.cli("commit", "2026-12-01-DEMO-12345-topic.md", "-m", "新增主題分析",
+                                  "--trailer", "Co-Authored-By: Bot <bot@example.com>")
+        self.assertEqual(code, 0, err)
+        self.assertIn("未 push", out)
+        self.assertEqual(self.head_files(), ["docs/sessions/2026-12-01-DEMO-12345-topic.md"])
+        self.assertEqual(self.git("log", "-1", "--format=%B"),
+                         "docs: 新增主題分析 [DEMO-12345]\n\nCo-Authored-By: Bot <bot@example.com>")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "docs/sessions/base.md")
+        self.assertIn("?? docs/sessions/other.md", self.git("status", "--porcelain"))
+
+    def test_relative_paths_do_not_depend_on_working_directory(self):
+        self.write("topic.md", "# 主文件")
+        child = self.write("topic/topic.md", "# 子文件")
+        with patch.object(Path, "cwd", return_value=child.parent):
+            self.assertEqual(self.cli("commit", "topic.md", "-m", "新增主文件")[0], 0)
+        self.assertEqual(self.head_files(), ["docs/sessions/topic.md"])
+
+    def test_stats_excludes_report_and_non_markdown_commits(self):
+        self.assertEqual(self.cli("stats", "--save")[0], 0)
+        self.write("data.json", "{}")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "Update session-growth.md")
+        data = json.loads(self.cli("stats", "--json")[1])
+        self.assertEqual(sum(row["commits"] for row in data["months"]), 1)
+        self.assertEqual(sum(row["documents"] for row in data["months"]), 1)
+
+    def test_stats_protects_symlinks_and_quoted_marker(self):
+        report = self.write(sd.GROWTH_NAME, "# 手寫內容\n" + sd.GROWTH_MARKER)
+        self.assertEqual(self.cli("stats", "--save")[0], 2)
+        report.unlink()
+        report.symlink_to(self.root / "base.md")
+        self.assertEqual(self.cli("stats", "--save")[0], 2)
+        self.assertTrue(report.is_symlink())
+
+    def test_literal_and_non_ascii_names(self):
+        self.write("筆記[ab].md", "# 筆記\n")
+        self.write("筆記a.md", "# 不可被 glob 帶入\n")
+        self.assertEqual(self.cli("commit", "筆記[ab].md", "-m", "新增筆記")[0], 0)
+        self.assertEqual(self.head_files(), ["docs/sessions/筆記[ab].md"])
+
+    def test_jira_detection_and_overrides(self):
+        release = self.write("2026-12-29-SERVICE-0105-aes-256.md", "# 上版\n")
+        self.assertEqual(sd.commit_keys(release, self.root), ["SERVICE-0105"])
+        header = self.write("topic.md", "# PR-1234 與 DEMO-999\n\n- Jira：DEMO-111、DEMO-222\n\n## 內容\n\nDEMO-333\n")
+        self.assertEqual(sd.commit_keys(header, self.root), ["DEMO-111", "DEMO-222"])
+        child = self.write("2026-12-01-DEMO-444-x/child.md", "# 子文件\n")
+        self.assertEqual(sd.commit_keys(child, self.root), ["DEMO-444"])
+        self.assertIn("摘要 [DEMO-7]", self.cli("commit", "topic.md", "-m", "摘要", "--jira", "demo-7", "--dry-run")[1])
+        self.assertNotIn("[DEMO", self.cli("commit", "topic.md", "-m", "摘要", "--no-jira", "--dry-run")[1])
+        self.write("many.md", "# 盤點\n\n- Jira：DEMO-111、DEMO-222、DEMO-333、DEMO-444\n")
+        code, out, err = self.cli("commit", "many.md", "-m", "盤點", "--dry-run")
+        self.assertNotIn("[DEMO", out)
+        self.assertIn("--jira", err)
+
+    def test_dry_run_and_unchanged_do_not_commit(self):
+        head = self.git("rev-parse", "HEAD")
+        self.write("new.md", "# 新\n")
+        self.assertEqual(self.cli("commit", "new.md", "-m", "新增", "--dry-run")[0], 0)
+        code, out, _ = self.cli("commit", "base.md", "-m", "更新")
+        self.assertEqual(code, 0)
+        self.assertIn("沒有變更", out)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
+    def test_rejects_paths_and_messages_out_of_scope(self):
+        (self.repo / "README.md").write_text("# x\n", encoding="utf-8")
+        self.write("data.json", "{}")
+        self.write("new.md", "# 新\n")
+        (self.root / "link.md").symlink_to(self.repo / "README.md")
+        for bad in ("../../README.md", str(self.repo / "README.md"), "data.json", "link.md", "missing.md", "."):
+            self.assertEqual(self.cli("commit", bad, "-m", "摘要")[0], 2, bad)
+        for bad in ("", "第一行\n第二行", "docs: 重複前綴", "摘要 [DEMO-1]"):
+            self.assertEqual(self.cli("commit", "new.md", "-m", bad)[0], 2, bad)
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
+
+    def test_failed_commit_unstages_new_file(self):
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho blocked >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.write("new.md", "# 新\n")
+        code, _, err = self.cli("commit", "new.md", "-m", "新增")
+        self.assertEqual(code, 2)
+        self.assertIn("blocked", err)
+        self.assertEqual(self.git("status", "--porcelain"), "?? docs/sessions/new.md")
+
+    def test_detached_head_is_refused(self):
+        self.git("checkout", "-q", "--detach")
+        self.write("new.md", "# 新\n")
+        self.assertEqual(self.cli("commit", "new.md", "-m", "新增")[0], 2)
+
+    def test_pending_lists_documents_and_uncovered_changes(self):
+        self.write("2026-12-01-DEMO-12345-topic.md", "# 主題\n")
+        self.write("data.json", "{}")
+        (self.repo / "docs" / "spec" / "規格.md").write_text("# 規格\n", encoding="utf-8")
+        (self.root / "base.md").unlink()
+        code, out, _ = self.cli("pending", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual({Path(d["path"]).name: d["jira"] for d in data["documents"]},
+                         {"2026-12-01-DEMO-12345-topic.md": ["DEMO-12345"], "規格.md": []})
+        self.assertEqual({Path(d["path"]).name for d in data["not_covered"]}, {"data.json", "base.md"})
+        self.assertEqual(self.cli("commit", "spec/規格.md", "-m", "新增規格")[0], 0)
+
+    def test_stats_counts_by_document_month_and_saves_record(self):
+        self.write("2026-10-05-a.md", "# A\n\n1\n2\n")
+        self.write("2026-10-06-b.md", "# B\n")
+        self.write("2026-10-05-a/child.md", "# 子\n\n- 日期：2026-10-07\n")
+        self.write("_archive/2026-08-01-old.md", "# 舊\n")
+        (self.root / "base.md").unlink()
+        self.git("add", "-A")
+        for day, subject in (("2026-10-05", "Update 2026-10-05-a.md"), ("2026-10-05", "docs: 補充結論")):
+            with patch.dict(os.environ, {"GIT_AUTHOR_DATE": f"{day}T12:00:00"}):
+                self.git("commit", "-q", "--allow-empty", "-m", subject)
+                self.write("2026-10-06-b.md", f"# B\n{subject}\n")
+                self.git("add", "-A")
+        code, out, _ = self.cli("stats", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        months = {m["month"]: m for m in data["months"]}
+        self.assertEqual(months["2026-09"], {"month": "2026-09", "documents": 0, "median_lines": None,
+                                             "commits": 0, "default_subjects": 0})  # empty months are kept
+        self.assertEqual(months["2026-08"]["documents"], 1)
+        self.assertEqual(months["2026-10"], {"month": "2026-10", "documents": 2, "median_lines": 3,
+                                             "commits": 2, "default_subjects": 1})  # the child is not counted
+        self.assertEqual(data["bloated"], 0)
+
+        self.assertEqual(self.cli("stats", "--save")[0], 0)
+        saved = (self.root / sd.GROWTH_NAME).read_text(encoding="utf-8")
+        self.assertIn("| 2026-10 | 50%（1/2） | 2 | 3 |", saved)
+        self.assertEqual(json.loads(self.cli("stats", "--json")[1])["months"], data["months"])
+        self.assertEqual(self.cli("stats", "--save")[0], 0)
+        self.write(sd.GROWTH_NAME, "# 手寫內容\n")
+        self.assertEqual(self.cli("stats", "--save")[0], 2)
+        self.assertEqual((self.root / sd.GROWTH_NAME).read_text(encoding="utf-8"), "# 手寫內容\n")
 
 
 if __name__ == "__main__":

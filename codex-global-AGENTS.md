@@ -8,7 +8,8 @@
   `${CODEX_HOME:-$HOME/.codex}/global-git-commit-instructions.md` and follow its
   format and Codex attribution rules.
 - Commit formatting guidance does not authorize creating a commit. Create one
-  only when explicitly requested.
+  only when explicitly requested as defined in the shared Git Safety rules,
+  including the limited `session-docs` save authorization.
 
 ## Codex Subagent Delegation
 

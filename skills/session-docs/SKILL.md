@@ -1,6 +1,6 @@
 ---
 name: session-docs
-description: Save, split, locate and read session documents without the user pasting a path. Use when the user says to read, open, continue, or look up a session by Jira key (ABC-1234), PR number (pr1234), topic, date, alias, or Codex chat id, or asks for one section of such a document (for example the conclusion). Also use to see why a session was archived or to propose archiving, to record model and reasoning effort after a user-requested session save, or when the user asks about model and effort usage. Native logs are used only as a source for usage metadata.
+description: Save, split, locate and read session documents without the user pasting a path. Use when the user says to read, open, continue, or look up a session by Jira key (ABC-1234), PR number (pr1234), topic, date, alias, or Codex chat id, or asks for one section of such a document (for example the conclusion). Also use to see why a session was archived or to propose archiving, to record model and reasoning effort after a user-requested session save, or when the user asks about model and effort usage. Use for session document growth statistics, listing pending documents, or explicit requests to commit session or spec files. Native logs are used only as a source for usage metadata.
 ---
 
 # Session documents
@@ -67,6 +67,9 @@ error. Do not edit the file unless the user asks.
 | `spec-hint list\|dismiss\|promoted\|reset [REF] [--spec PATH] [--json]` | Manage Rule-of-Two spec promotion reminders |
 | `archive-candidates [--json]` | Propose archivable documents (never moves anything) |
 | `archive REF --reason R [--superseded-by REF2] [--update-links] [--yes]` | Move a document to `_archive/` |
+| `stats [--json] [--save]` | Show monthly growth and optionally regenerate `session-growth.md` |
+| `pending [--json]` | List uncommitted documents and other changes in the same repository |
+| `commit FILE... -m SUMMARY [--jira KEY \| --no-jira] [--trailer T] [--dry-run]` | Commit only named documents locally |
 
 Exit codes: 0 ok, 1 nothing found, 2 usage or environment error, 3 ambiguous.
 
@@ -108,6 +111,42 @@ When splitting:
   document. A child's `<ref>` can be its file name or `<topic>/<child>.md`.
 - Keep a topic to the main document plus at most 3 children; merge before adding more.
 - Report to the user how many files were written and why, then record model and effort for each file.
+
+## Document commits
+
+When the user explicitly requests a session or spec save or update, automatically commit the Markdown
+files written by that request once, locally, without asking again. Respect requests to skip the commit.
+Generated reports and pending work require a separate commit request. Never push or amend.
+
+- Before editing, check for unrelated changes in the target files. If the commit would include
+  unrelated edits, leave the files uncommitted and report why.
+- Finish all edits and apply model metadata to each session file first. Run `commit` once for the
+  files written together, including any changed children. Save local usage history for the session
+  even if the commit fails or is skipped.
+- For pending work, run `pending`, inspect diffs or new documents, and group by topic or issue.
+  Clarify uncertain scope, especially recent edits from other sessions. Moves may appear as additions
+  and deletions. Leave both sides for separate handling, along with non-Markdown changes.
+- Use absolute paths or paths relative to the session directory. `spec/` selects the configured spec
+  directory. Use an absolute path for a session child under a topic named `spec`. Only existing
+  Markdown files in the same Git repository are eligible. Review the entire working copy of each
+  named file, including any unstaged edits. Other staged files remain staged.
+- Follow the installed commit instructions before drafting the message. Give `-m` a specific one-line
+  Traditional Chinese summary. The command adds `docs: ` and infers up to three issue keys from the
+  path, Jira metadata, or title. Override with repeatable `--jira KEY` or omit with `--no-jira`.
+  Supply required attribution via `--trailer` (for Codex, `Co-authored-by: Codex <codex@openai.com>`).
+- Preview the identity, paths and subject with `--dry-run`. Report the short hash and subject on success.
+  Report errors without bypassing checks or removing Git locks.
+
+## Growth trend
+
+Use `stats` for questions about growth. Add `--save` only when asked to save the report.
+Do not apply model metadata to the generated report or refresh it during ordinary saves.
+
+Report the share of default subjects such as `Update topic.md` among non-merge commits touching
+session Markdown (excluding the report), monthly main document counts and median line counts,
+and the current number of active main documents at least 30 KB long. Monthly document counts
+include archived main documents by document date. Lengths reflect current contents. Flag the
+partial month and any unavailable Git history when interpreting trends.
 
 ## Archived documents
 
@@ -160,11 +199,12 @@ Rebuilding the index never removes them. Add an alias only when the user asks.
 history to `~/.local/state/session-docs/model-usage.jsonl` (override with `--out` or `MODEL_USAGE_OUT`; keep
 history and raw reports private).
 
-**After saving or updating a session document at the user's request, record the model and effort, then save
-the local history:**
+**After a requested session save or update, record the model and effort, follow Document commits,
+then save local history:**
 
 ```bash
 uv run --no-project <skill-dir>/scripts/model_usage.py meta --apply <document.md>
+# Run session_docs.py commit once after applying metadata to all saved files.
 uv run --no-project <skill-dir>/scripts/model_usage.py save
 ```
 

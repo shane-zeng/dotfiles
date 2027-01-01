@@ -405,7 +405,7 @@ Preserve existing behavior and minimize unintended changes.
 
 ## Git Safety
 
-- Do not create commits unless explicitly requested.
+- Do not create commits unless explicitly requested. An explicit request to save or update session or spec Markdown through `session-docs` includes one local commit of just those files unless the user opts out. This excludes generated reports and unrelated pending work.
 - Do not push changes unless explicitly requested.
 - Do not amend existing commits without authorization.
 - Do not rewrite Git history without explicit approval.

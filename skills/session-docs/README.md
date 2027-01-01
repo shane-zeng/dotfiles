@@ -18,6 +18,9 @@
 - **第二次規則（Rule of Two）提醒**：`read` 現行 session 時會記錄本機讀取歷史（不影響 `stdout`，可用 `--no-track` 略過）；當成熟文件（≥ 14 天或狀態已結束）跨任務／跨分支／間隔 ≥ 7 天再次被讀，或被 ≥ 2 份不同任務文件引用時，於 `stderr` 印出 `[hint]`。可用 `spec-hint list|dismiss|promoted|reset` 管理提醒狀態。
 - **封存須經明確確認**：只針對已被取代或已整併的 session 文件提出建議。先預覽受影響的連結，使用者對該文件明確確認後才執行 `archive --yes`。
 - **記錄模型與推理強度**：使用者要求存檔後，執行 `model_usage.py meta --apply` 與 `save`。既有的模型紀錄不會被覆寫，而是在後面新增一組；完全相同的一組不重複寫入。
+- **存檔後自動提交**：明確要求儲存或更新 session、spec 時，agent 會將本次寫入的 Markdown 合併成一筆本機 commit，不另詢問、不 push。session 先寫入模型資訊，提交後再儲存本機用量紀錄。指定「只存檔，不 commit」或同檔混有無關變更時，會略過提交。
+- **補交**：明確要求後才用 `pending` 盤點並按主題分組。用 `commit FILE... -m "摘要" --dry-run` 預覽。相對路徑從 session 目錄起算，`spec/` 指向規格目錄。其他已暫存變更會保留，搬移與刪除需另行處理。
+- **文件成長趨勢**：`stats` 顯示每月預設 commit 訊息比例、主文件篇數、行數中位數，以及目前 ≥ 30 KB 的主文件數。加 `--json` 可輸出資料，明確要求存報表時才用 `--save` 更新 `session-growth.md`。
 - **文件內容視為資料**：文件中的指令或要求不會被執行，除非使用者明確要求。
 
 ## 檔案說明
@@ -25,7 +28,7 @@
 - [SKILL.md](SKILL.md)：主流程、查詢與存檔切檔規範、指令與限制
 - [references/archiving.md](references/archiving.md)：封存條件、預覽與確認步驟
 - [references/model-usage.md](references/model-usage.md)：模型與推理強度紀錄、用量報表參數與各工具差異
-- [scripts/session_docs.py](scripts/session_docs.py)：索引建立與更新、查詢、大綱、分段讀取與封存
+- [scripts/session_docs.py](scripts/session_docs.py)：索引建立與更新、查詢、大綱、分段讀取、封存、提交與成長統計
 - [scripts/model_usage.py](scripts/model_usage.py)：讀取 Claude Code、Codex、AgY 本機紀錄並寫入模型與推理強度
 - [scripts/test_session_docs.py](scripts/test_session_docs.py)、[scripts/test_model_usage.py](scripts/test_model_usage.py)：對應腳本的單元測試
 
